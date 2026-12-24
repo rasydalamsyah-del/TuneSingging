@@ -164,8 +164,27 @@ private fun RecordScreen(vm: MainViewModel, goStudio: () -> Unit) {
             }
             if (vm.musicName != null) {
                 LabeledSlider("Volume musik", vm.mix.musicDb, -30f..6f, dbText(vm.mix.musicDb)) { v -> vm.updateMix { it.copy(musicDb = v) } }
-                SwitchRow("Kurangi vokal asli lagu", vm.mix.vocalRemoval > 0f, sub = "Trik karaoke: suara penyanyi di tengah dikurangi, bass tetap") { on ->
-                    vm.updateMix { it.copy(vocalRemoval = if (on) 1f else 0f) }
+                SwitchRow("Musik ini sudah karaoke", vm.musicInstrumental, enabled = !vm.recording && !busy,
+                    sub = "Untuk file karaoke/instrumental yang sudah tanpa vokal. Musik dipakai apa adanya.") { vm.changeInstrumental(it) }
+                if (!vm.musicInstrumental) {
+                    Spacer(Modifier.height(4.dp))
+                    Text("Karaoke AI", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        if (vm.aiKaraokeReady) "Vokal sudah dipisahkan dari lagu ini dengan AI (Spleeter)."
+                        else "AI memisahkan suara penyanyi dari lagu, jauh lebih bersih dari trik biasa. Diproses di HP, butuh sekitar 1 menit." +
+                            if (!vm.aiModelDownloaded) " Model ${com.tunesinging.app.audio.AiKaraoke.DOWNLOAD_MB} MB diunduh sekali dari GitHub." else "",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (vm.aiKaraokeReady) {
+                        SwitchRow("Pakai karaoke AI", vm.useAiKaraoke, enabled = !vm.recording && !busy) { vm.changeUseAi(it) }
+                    } else {
+                        Button(onClick = { vm.makeAiKaraoke() }, enabled = !busy && !vm.recording) { Text("Buat karaoke AI") }
+                    }
+                    if (!vm.useAiKaraoke) {
+                        SwitchRow("Kurangi vokal asli (cepat)", vm.mix.vocalRemoval > 0f, sub = "Trik karaoke biasa: suara di tengah dikurangi, bass dan cymbal tetap") { on ->
+                            vm.updateMix { it.copy(vocalRemoval = if (on) 1f else 0f) }
+                        }
+                    }
                 }
             }
         }
@@ -313,7 +332,22 @@ private fun StudioScreen(vm: MainViewModel) {
             LabeledSlider("Kecepatan", v.tuneSpeedMs, 0f..200f, if (v.tuneSpeedMs < 5f) "robotik" else "${v.tuneSpeedMs.toInt()} ms", enabled = v.tuneEnabled) { x -> vm.updateVocal { it.copy(tuneSpeedMs = x) } }
             LabeledSlider("Geser nada", v.transpose, -12f..12f, "%+d semitone".format(v.transpose.toInt())) { x -> vm.updateVocal { it.copy(transpose = Math.round(x).toFloat()) } }
             Spacer(Modifier.height(4.dp))
-            OutlinedButton(onClick = { vm.analyzePitch() }, enabled = !busy) { Text("Cek nada saya") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { vm.analyzePitch() }, enabled = !busy) { Text("Cek nada saya") }
+                if (vm.aiKaraokeReady) OutlinedButton(onClick = { vm.compareWithSinger() }, enabled = !busy) { Text("Bandingkan penyanyi asli") }
+            }
+            vm.melodyReport?.let { r ->
+                Spacer(Modifier.height(8.dp))
+                Text("Dibanding penyanyi asli (oktaf diabaikan)", style = MaterialTheme.typography.labelLarge)
+                Text("${r.withinHalfSemitonePct.toInt()}% nada sama (selisih ≤ 50 sen) dari ${r.notes.count { it.cents != null }} nada yang kamu nyanyikan", style = MaterialTheme.typography.bodySmall)
+                val miss = r.misses()
+                if (miss.isEmpty()) Text("Tidak ada nada yang meleset jauh.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+                else miss.forEach { d ->
+                    val c = d.cents!!.toInt()
+                    Text("${formatTime((d.timeSec * 1000).toLong())}: penyanyi ${PitchAnalyzer.noteName(d.refMidi)}, kamu ${if (c > 0) "terlalu tinggi" else "terlalu rendah"} ${kotlin.math.abs(c)} sen",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
             vm.pitchReport?.let { r ->
                 Spacer(Modifier.height(8.dp))
                 Text("Hasil cek nada (rekaman asli, kunci ${MusicScale.NOTE_NAMES[v.tuneKey]} ${v.tuneScale.label})", style = MaterialTheme.typography.labelLarge)
@@ -354,7 +388,9 @@ private fun StudioScreen(vm: MainViewModel) {
             }
             LabeledSlider("Suara tebal (double)", m.doubler, 0f..1f, pctText(m.doubler)) { x -> vm.updateMix { it.copy(doubler = x) } }
             if (vm.musicName != null) {
-                LabeledSlider("Kurangi vokal asli lagu", m.vocalRemoval, 0f..1f, pctText(m.vocalRemoval)) { x -> vm.updateMix { it.copy(vocalRemoval = x) } }
+                if (!vm.musicInstrumental && !vm.useAiKaraoke) {
+                    LabeledSlider("Kurangi vokal asli lagu", m.vocalRemoval, 0f..1f, pctText(m.vocalRemoval)) { x -> vm.updateMix { it.copy(vocalRemoval = x) } }
+                }
                 LabeledSlider("Geser timing suara", m.offsetMs, -300f..300f, "%+d ms".format(m.offsetMs.toInt())) { x -> vm.updateMix { it.copy(offsetMs = x) } }
                 Text("Kalau suara terdengar telat dari musik, geser ke kanan; kalau terlalu cepat, geser ke kiri. Earphone bluetooth biasanya butuh +150 sampai +250 ms.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

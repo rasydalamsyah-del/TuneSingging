@@ -6,6 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
 import kotlin.math.pow
+import kotlin.math.abs
 import kotlin.math.sin
 
 class KeyDetectorTest {
@@ -156,5 +157,66 @@ class KeyDetectorTest {
         assertTrue(p.vocal.presenceDb > 2f)
         assertEquals(0, p.vocal.tuneKey); assertEquals(ScaleType.MAJOR, p.vocal.tuneScale)
         assertTrue("natural, not robotic", p.vocal.tuneStrength <= 0.6f && p.vocal.tuneSpeedMs >= 60f)
+    }
+}
+
+class MelodyAndSeparatorTest {
+    private val sr = 48000
+
+    private fun melody(notes: List<Double>, secEach: Double, octave: Int = 0, cents: Double = 0.0): FloatArray {
+        val per = (secEach * sr).toInt()
+        val x = FloatArray(per * notes.size)
+        var ph = 0.0
+        for ((n, m) in notes.withIndex()) {
+            val hz = 440.0 * Math.pow(2.0, (m + 12 * octave + cents / 100 - 69) / 12)
+            for (i in 0 until per) { ph += hz / sr; x[n * per + i] = (0.3 * Math.sin(2 * Math.PI * ph)).toFloat() }
+        }
+        return x
+    }
+
+    @Test fun melodyCompareFindsWrongNoteAnOctaveLower() {
+        val ref = melody(listOf(64.0, 67.0, 69.0, 67.0, 64.0), 0.5)          // female line E4 G4 A4 G4 E4
+        val sung = melody(listOf(64.0, 67.0, 70.0, 67.0, 64.0), 0.5, -1)     // male, octave lower, 3rd note a semitone sharp
+        val delay = 2400L                                                      // take recorded 50 ms late
+        val take = FloatArray(sung.size + delay.toInt()).also { sung.copyInto(it, delay.toInt()) }
+        val r = MelodyCompare.compare(take, ref, sr, delay)
+        assertEquals(5, r.notes.size)
+        val miss = r.misses()
+        assertEquals(1, miss.size)
+        assertEquals(69, miss[0].refMidi)
+        assertEquals(100.0, miss[0].cents!!.toDouble(), 15.0)
+        assertEquals(80.0, r.withinHalfSemitonePct.toDouble(), 0.1)
+    }
+
+    @Test fun spleeterPipelineReconstructsWhenModelSaysNoVocals() {
+        val n = 44100 * 3
+        val x = FloatArray(n * 2) { val t = it / 2 / 44100.0; (0.4 * Math.sin(2 * Math.PI * (if (it % 2 == 0) 330.0 else 550.0) * t)).toFloat() }
+        val model = object : StemModel {
+            override fun run(mag: FloatArray) = FloatArray(mag.size) to mag.copyOf() // all accompaniment
+        }
+        val out = ArrayList<Float>()
+        SpleeterSeparator(model).separate(n.toLong(), { start, dst, count ->
+            for (i in 0 until count) {
+                val f = start + i
+                if (f in 0 until n) { dst[2 * i] = x[(2 * f).toInt()]; dst[2 * i + 1] = x[(2 * f + 1).toInt()] } else { dst[2 * i] = 0f; dst[2 * i + 1] = 0f }
+            }
+        }, { buf, c -> for (i in 0 until c * 2) out.add(buf[i]) })
+        assertEquals(n * 2, out.size)
+        var err = 0.0
+        for (i in x.indices) err = maxOf(err, abs(out[i] - x[i]).toDouble())
+        assertTrue("max error $err", err < 1e-3)
+    }
+
+    @Test fun spleeterPipelineRemovesWhatModelCallsVocals() {
+        val n = 44100 * 2
+        val x = FloatArray(n * 2) { (0.3 * Math.sin(2 * Math.PI * 440.0 * (it / 2) / 44100.0)).toFloat() }
+        val model = object : StemModel {
+            override fun run(mag: FloatArray) = mag.copyOf() to FloatArray(mag.size) // all vocals
+        }
+        var e = 0.0
+        SpleeterSeparator(model).separate(n.toLong(), { start, dst, count ->
+            for (i in 0 until count) { val f = start + i; val v = if (f in 0 until n) x[(2 * f).toInt()] else 0f; dst[2 * i] = v; dst[2 * i + 1] = v }
+        }, { buf, c -> for (i in 0 until c * 2) e += buf[i] * buf[i].toDouble() })
+        assertTrue("energy left $e", e / n < 1e-6)
     }
 }

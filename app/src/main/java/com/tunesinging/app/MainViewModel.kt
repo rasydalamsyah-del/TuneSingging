@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.tunesinging.app.audio.AiKaraoke
 import com.tunesinging.app.audio.AudioDecoder
 import com.tunesinging.app.audio.AudioFocus
 import com.tunesinging.app.audio.ExportFormat
@@ -20,6 +21,8 @@ import com.tunesinging.app.audio.Peaks
 import com.tunesinging.app.audio.RecordingSession
 import com.tunesinging.app.audio.SAMPLE_RATE
 import com.tunesinging.app.dsp.KeyDetector
+import com.tunesinging.app.dsp.MelodyCompare
+import com.tunesinging.app.dsp.MelodyReport
 import com.tunesinging.app.dsp.MixEngine
 import com.tunesinging.app.dsp.MixParams
 import com.tunesinging.app.dsp.PitchAnalyzer
@@ -47,6 +50,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val sessionDir = File(app.filesDir, "session").apply { mkdirs() }
     val exportDir = File(app.filesDir, "exports").apply { mkdirs() }
     private val musicFile = File(sessionDir, "music.pcm")
+    private val aiMusicFile = File(sessionDir, "music_ai.pcm")
+    private val aiVocalFile = File(sessionDir, "music_ai_vocal.pcm")
     private val takeFile = File(sessionDir, "take.wav")
     private val prefs = app.getSharedPreferences("session", Context.MODE_PRIVATE)
 
@@ -60,6 +65,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var followSongKey by mutableStateOf(prefsFollow(app))
         private set
     var pitchReport by mutableStateOf<PitchReport?>(null); private set
+    /** The imported music is already a karaoke/instrumental track: no vocal removal is applied. */
+    var musicInstrumental by mutableStateOf(false); private set
+    /** Use the AI-separated accompaniment instead of the original song. */
+    var useAiKaraoke by mutableStateOf(false); private set
+    var aiKaraokeReady by mutableStateOf(false); private set
+    var melodyReport by mutableStateOf<MelodyReport?>(null); private set
 
     // ---- busy / messages
     var busyText by mutableStateOf<String?>(null); private set
@@ -110,6 +121,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val name = prefs.getString("musicName", null)
                     val peaks = Peaks.ofPcm(musicFile)
                     withContext(Dispatchers.Main) {
+                        musicInstrumental = prefs.getBoolean("musicInstrumental", false)
+                        aiKaraokeReady = aiMusicFile.exists() && aiMusicFile.length() > 0
+                        useAiKaraoke = aiKaraokeReady && prefs.getBoolean("useAi", false)
                         musicName = name ?: "Musik"
                         musicFrames = musicFile.length() / 4
                         musicPeaks = peaks
@@ -151,11 +165,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         runBusy("Membaca musik…") { progress ->
             val name = AudioDecoder.displayName(ctx, uri)
             val tmp = File(sessionDir, "music.tmp")
+            aiMusicFile.delete(); aiVocalFile.delete()
             val r = AudioDecoder.decodeToStereoPcm(ctx, uri, tmp, progress)
             if (!tmp.renameTo(musicFile)) { tmp.copyTo(musicFile, overwrite = true); tmp.delete() }
             val peaks = Peaks.ofPcm(musicFile)
-            prefs.edit().putString("musicName", name).apply()
+            val instrumental = looksInstrumental(name)
+            prefs.edit().putString("musicName", name).putBoolean("musicInstrumental", instrumental).putBoolean("useAi", false).apply()
             withContext(Dispatchers.Main) {
+                musicInstrumental = instrumental
+                useAiKaraoke = false
+                aiKaraokeReady = false
+                melodyReport = null
+                if (instrumental) mix = mix.copy(vocalRemoval = 0f)
                 musicName = name
                 musicFrames = r.frames
                 musicPeaks = peaks
@@ -217,8 +238,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun removeMusic() {
         stopPreview()
-        musicFile.delete()
-        prefs.edit().remove("musicName").apply()
+        musicFile.delete(); aiMusicFile.delete(); aiVocalFile.delete()
+        prefs.edit().remove("musicName").remove("useAi").remove("musicInstrumental").apply()
+        useAiKaraoke = false; aiKaraokeReady = false; musicInstrumental = false; melodyReport = null
         musicName = null; musicFrames = 0; musicPeaks = FloatArray(0); songKey = null
         vocal = vocal.copy(tuneRefCents = 0f)
         rebuildPlayer()
@@ -237,13 +259,89 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ================= Karaoke sources =================
+    private fun looksInstrumental(name: String): Boolean {
+        val n = name.lowercase()
+        return listOf("karaoke", "karoke", "instrumental", "minus one", "minusone", "minus-one", "backing track", "no vocal", "tanpa vokal", "inst.", "(inst)")
+            .any { n.contains(it) }
+    }
+
+    /** What is actually played under the voice. */
+    private fun playbackMusic(): File? = when {
+        musicName == null || !musicFile.exists() -> null
+        useAiKaraoke && aiMusicFile.exists() -> aiMusicFile
+        else -> musicFile
+    }
+
+    /** The mix as used by the audio engine: no extra vocal removal on an instrumental or AI track. */
+    private fun effectiveMix(): MixParams = if (musicInstrumental || useAiKaraoke) mix.copy(vocalRemoval = 0f) else mix
+
+    fun changeInstrumental(on: Boolean) {
+        musicInstrumental = on
+        prefs.edit().putBoolean("musicInstrumental", on).apply()
+        if (on && useAiKaraoke) changeUseAi(false)
+        player?.let { engineFor(it)?.params = effectiveMix() }
+    }
+
+    fun changeUseAi(on: Boolean) {
+        if (on && !aiKaraokeReady) return
+        useAiKaraoke = on
+        prefs.edit().putBoolean("useAi", on).apply()
+        rebuildPlayer()
+    }
+
+    val aiModelDownloaded: Boolean get() = AiKaraoke.isModelReady(ctx)
+
+    /** Downloads the model once (about 39 MB) and separates the vocals from the imported song on the phone. */
+    fun makeAiKaraoke() {
+        if (musicName == null || !musicFile.exists()) { message = "Pilih musik dulu"; return }
+        stopPreview()
+        runBusy(if (AiKaraoke.isModelReady(ctx)) "Memisahkan vokal dengan AI…" else "Mengunduh model AI (${AiKaraoke.DOWNLOAD_MB} MB)…") { progress ->
+            val needDownload = !AiKaraoke.isModelReady(ctx)
+            if (needDownload) AiKaraoke.ensureModel(ctx) { progress(it * 0.3f) }
+            val base = if (needDownload) 0.3f else 0f
+            val tmpA = File(sessionDir, "music_ai.tmp"); val tmpV = File(sessionDir, "music_ai_vocal.tmp")
+            val t0 = System.nanoTime()
+            try {
+                AiKaraoke.separate(ctx, musicFile, tmpA, tmpV) { progress(base + (1 - base) * it) }
+            } catch (e: Throwable) { tmpA.delete(); tmpV.delete(); throw e }
+            if (!tmpA.renameTo(aiMusicFile)) { tmpA.copyTo(aiMusicFile, true); tmpA.delete() }
+            if (!tmpV.renameTo(aiVocalFile)) { tmpV.copyTo(aiVocalFile, true); tmpV.delete() }
+            val sec = (System.nanoTime() - t0) / 1_000_000_000
+            prefs.edit().putBoolean("useAi", true).apply()
+            withContext(Dispatchers.Main) {
+                aiKaraokeReady = true
+                useAiKaraoke = true
+                if (musicInstrumental) { musicInstrumental = false; prefs.edit().putBoolean("musicInstrumental", false).apply() }
+                rebuildPlayer()
+                message = "Karaoke AI siap (diproses $sec detik)"
+            }
+        }
+    }
+
+    /** Compares the take with the original singer (AI-separated vocal), note by note, on the music timeline. */
+    fun compareWithSinger() {
+        val t = take ?: run { message = "Rekam dulu sambil musik diputar"; return }
+        if (!aiVocalFile.exists()) { message = "Buat karaoke AI dulu, supaya suara penyanyi aslinya bisa dipisahkan"; return }
+        val shift = latencyFrames + (mix.offsetMs / 1000f * SAMPLE_RATE).toLong()
+        runBusy("Membandingkan dengan penyanyi asli…") { progress ->
+            val ref = PcmFileSource(aiVocalFile).use { src ->
+                val n = src.frames.toInt(); val out = FloatArray(n); val buf = FloatArray(16384 * 2); var pos = 0
+                while (pos < n) { val c = minOf(16384, n - pos); src.read(pos.toLong(), buf, c); for (i in 0 until c) out[pos + i] = (buf[2 * i] + buf[2 * i + 1]) * 0.5f; pos += c }
+                out
+            }
+            val r = MelodyCompare.compare(t, ref, SAMPLE_RATE, shift, progress)
+            withContext(Dispatchers.Main) { melodyReport = r }
+        }
+    }
+
     // ================= Recording =================
     fun startRecording() {
         if (recording || busyText != null) return
         stopPreview()
         val s = RecordingSession(
-            ctx, if (musicName != null && musicFile.exists()) musicFile else null,
-            mixParams = { mix }, monitor = monitorEnabled, monitorLevel = { monitorLevel }, rawMic = rawMic
+            ctx, playbackMusic(),
+            mixParams = { effectiveMix() }, monitor = monitorEnabled, monitorLevel = { monitorLevel }, rawMic = rawMic
         )
         try {
             s.start()
@@ -291,6 +389,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun setTake(v: FloatArray, latency: Long, ok: Boolean) {
         take = v
         pitchReport = null
+        melodyReport = null
         takePeaks = Peaks.ofMono(v)
         latencyFrames = latency
         latencyMeasured = ok
@@ -304,7 +403,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun updateMix(f: (MixParams) -> MixParams) {
         mix = f(mix)
-        player?.let { engineFor(it)?.params = mix }
+        player?.let { engineFor(it)?.params = effectiveMix() }
     }
 
     fun applyPreset(p: Preset) {
@@ -312,7 +411,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         vocal = if (followSongKey && k != null) p.vocal.copy(tuneKey = k.tonic, tuneScale = k.scale, tuneRefCents = k.tuningCents) else p.vocal
         mix = p.mix.copy(offsetMs = mix.offsetMs, voiceDb = mix.voiceDb, musicDb = mix.musicDb)
         presetName = p.name
-        player?.let { engineFor(it)?.params = mix }
+        player?.let { engineFor(it)?.params = effectiveMix() }
         process()
     }
 
@@ -335,10 +434,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun engineFor(p: MixPlayer): MixEngine? = engines[p]
 
     private fun newEngine(): Pair<MixEngine, PcmFileSource?> {
-        val src = if (musicName != null && musicFile.exists()) PcmFileSource(musicFile) else null
+        val src = playbackMusic()?.let { PcmFileSource(it) }
         val voice = processed ?: take
         val e = MixEngine(SAMPLE_RATE, voice, src, latencyFrames)
-        e.params = mix
+        e.params = effectiveMix()
         return e to src
     }
 
@@ -378,7 +477,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         stopPreview()
         val needProcess = processedStale
         val params = vocal
-        val mixNow = mix
+        val mixNow = effectiveMix()
         runBusy("Menyiapkan lagu…") { progress ->
             var voice = processed
             if (needProcess || voice == null) {
@@ -388,7 +487,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val base = "TuneSinging_$stamp"
-            val src = if (musicName != null && musicFile.exists()) PcmFileSource(musicFile) else null
+            val src = playbackMusic()?.let { PcmFileSource(it) }
             try {
                 val engine = MixEngine(SAMPLE_RATE, voice, src, latencyFrames).apply { this.params = mixNow }
                 val wav = File(if (format == ExportFormat.WAV) exportDir else ctx.cacheDir, "$base.wav")

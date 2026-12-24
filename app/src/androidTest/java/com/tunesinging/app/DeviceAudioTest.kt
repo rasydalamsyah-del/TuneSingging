@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.rule.GrantPermissionRule
+import com.tunesinging.app.audio.AiKaraoke
 import com.tunesinging.app.audio.AudioDecoder
 import com.tunesinging.app.audio.ExportFormat
 import com.tunesinging.app.audio.Exporter
@@ -92,6 +93,26 @@ class DeviceAudioTest {
         Log.i("TuneSingingTest", "detected key ${k.name}, tuning ${k.tuningCents} cents, confidence ${k.confidence}")
         assertEquals(0, k.tonic)
         assertEquals(false, k.minor)
+    }
+
+    @Test fun aiKaraokeDownloadsModelAndSeparates() {
+        AiKaraoke.ensureModel(ctx) {}
+        assertTrue(AiKaraoke.isModelReady(ctx))
+        val song = makeSongWav(44100, 8.0, 330.0)
+        val pcm = File(dir, "ai_in.pcm")
+        val r = AudioDecoder.decodeToStereoPcm(ctx, Uri.fromFile(song), pcm)
+        val acc = File(dir, "ai_acc.pcm"); val voc = File(dir, "ai_voc.pcm")
+        val t0 = System.nanoTime()
+        AiKaraoke.separate(ctx, pcm, acc, voc) {}
+        val sec = (System.nanoTime() - t0) / 1e9
+        Log.i("TuneSingingTest", "AI separation of 8 s took $sec s")
+        assertEquals(r.frames.toDouble(), (acc.length() / 4).toDouble(), SAMPLE_RATE * 0.02)
+        assertEquals(r.frames.toDouble(), (voc.length() / 4).toDouble(), SAMPLE_RATE * 0.02)
+        PcmFileSource(acc).use { src ->
+            val buf = FloatArray(SAMPLE_RATE * 2)
+            src.read(SAMPLE_RATE * 2L, buf, SAMPLE_RATE)
+            assertTrue(buf.all { it.isFinite() })
+        }
     }
 
     @Test fun encodeM4aAndDecodeBack() {
