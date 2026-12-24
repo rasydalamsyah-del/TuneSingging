@@ -20,6 +20,9 @@ Aplikasi Android untuk merekam suara, menghaluskannya supaya enak didengar, lalu
 - **Karaoke siap pakai**: file karaoke/instrumental dipakai apa adanya tanpa penghapus vokal.
 - **Bandingkan penyanyi asli**: nada per nada terhadap vokal asli hasil AI (oktaf diabaikan).
 - **Lirik berjalan**: cari lirik lewat LRCLIB (lrclib.net) dari judul dan penyanyi, tampil besar di layar rekam, baris yang sedang dinyanyikan menyala dan bergulir mengikuti musik. Bisa juga tempel lirik atau buka file .lrc, dan geser waktunya. Lirik diambil saat dipakai, tidak disimpan di aplikasi.
+- **Putar musik pengiring**: putar, jeda, stop, ulang dan geser posisi musik tanpa merekam, lirik ikut bergerak.
+- **Atur waktu lirik**: geser ±0,1/±0,5 detik, ketuk baris lirik saat baris itu mulai, tersimpan per lagu.
+- **Aba-aba masuk**: hitungan 3-2-1 dan baris berikutnya muncul sebelum baris pertama dan setelah jeda musik; bunyi klik opsional hanya lewat earphone.
 - **Ekspor** WAV atau M4A (AAC 192 kbps lewat `MediaCodec` + `MediaMuxer`) ke `Music/TuneSinging`, dan bagikan ke aplikasi lain.
 
 Semua pemrosesan suara ditulis sendiri di Kotlin (`app/src/main/java/com/tunesinging/app/dsp`) dan diuji dengan unit test (`app/src/test`).

@@ -37,7 +37,9 @@ class RecordingSession(
     private val mixParams: () -> MixParams,
     private val monitor: Boolean,
     private val monitorLevel: () -> Float,
-    private val rawMic: Boolean
+    private val rawMic: Boolean,
+    /** Optional count-in ticks mixed into the headphone signal only. */
+    private val clicker: com.tunesinging.app.dsp.CueClicker? = null
 ) {
     data class Take(val voice: FloatArray, val latencyFrames: Long, val latencyMeasured: Boolean)
 
@@ -172,6 +174,12 @@ class RecordingSession(
                     }
                     out[2 * i] = (l.coerceIn(-1f, 1f) * 32767f).toInt().toShort()
                     out[2 * i + 1] = (r.coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                }
+                clicker?.let { c ->
+                    // ticks are only in the headphones; the mic take stays clean
+                    for (i in 0 until block * 2) mbuf[i] = 0f
+                    c.mix(pos, mbuf, block)
+                    for (i in 0 until block * 2) out[i] = (out[i] + (mbuf[i] * 32767f).toInt()).coerceIn(-32768, 32767).toShort()
                 }
                 // the first block written before play() was silence, so music frame 0 is played as frame `block`
                 t.write(out, 0, out.size)

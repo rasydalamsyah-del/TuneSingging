@@ -22,6 +22,7 @@ import com.tunesinging.app.audio.PcmFileSource
 import com.tunesinging.app.audio.Peaks
 import com.tunesinging.app.audio.RecordingSession
 import com.tunesinging.app.audio.SAMPLE_RATE
+import com.tunesinging.app.dsp.CueClicker
 import com.tunesinging.app.dsp.KeyDetector
 import com.tunesinging.app.dsp.Lrc
 import com.tunesinging.app.dsp.Lyrics
@@ -85,6 +86,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var lyricsSearchError by mutableStateOf<String?>(null); private set
     /** Music time used to highlight the current lyric line. */
     var lyricsClockMs by mutableLongStateOf(0L); private set
+    /** Count-in 3-2-1 before lines that follow a pause. */
+    var cueEnabled by mutableStateOf(app.getSharedPreferences("session", Context.MODE_PRIVATE).getBoolean("cueEnabled", true)); private set
+    /** Audible tick for the count-in, only when headphones are connected. */
+    var cueClickEnabled by mutableStateOf(app.getSharedPreferences("session", Context.MODE_PRIVATE).getBoolean("cueClick", false)); private set
+    private val clicker = CueClicker(SAMPLE_RATE)
+
+    // ---- backing track preview (music alone, no recording)
+    var musicPlayer by mutableStateOf<MixPlayer?>(null); private set
+    var musicPlaying by mutableStateOf(false); private set
+    var musicPos by mutableLongStateOf(0L); private set
+    private var musicPlayerJob: Job? = null
 
     // ---- busy / messages
     var busyText by mutableStateOf<String?>(null); private set
@@ -123,7 +135,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // Pause preview when another app (e.g. a call) takes the audio output.
     // Recording is not stopped on focus loss so a notification sound can't ruin a take.
-    private val focus = AudioFocus(app) { viewModelScope.launch(Dispatchers.Main) { player?.pause() } }
+    private val focus = AudioFocus(app) { viewModelScope.launch(Dispatchers.Main) { player?.pause(); musicPlayer?.pause() } }
 
     // ---- results
     var exports by mutableStateOf<List<File>>(emptyList()); private set
@@ -295,6 +307,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putBoolean("musicInstrumental", on).apply()
         if (on && useAiKaraoke) changeUseAi(false)
         player?.let { engineFor(it)?.params = effectiveMix() }
+        musicPlayer?.let { engineFor(it)?.params = effectiveMix() }
     }
 
     fun changeUseAi(on: Boolean) {
@@ -369,7 +382,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun pickLyrics(hit: LyricsHit) {
         val l = hit.toLyrics() ?: return
-        lyrics = l; lyricsTitle = "${hit.track} - ${hit.artist}"; lyricsOffsetMs = 0
+        lyrics = l; lyricsTitle = "${hit.track} - ${hit.artist}"; onLyricsSet()
         lyricsHits = emptyList()
         message = if (l.synced) "Lirik bertanda waktu dipasang" else "Lirik dipasang (tanpa tanda waktu, tidak bergulir otomatis)"
     }
@@ -377,7 +390,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun pasteLyrics(text: String) {
         if (text.isBlank()) return
         val l = Lrc.parse(text, "Tempelan")
-        lyrics = l; lyricsTitle = "Lirik tempelan"; lyricsOffsetMs = 0
+        lyrics = l; lyricsTitle = "Lirik tempelan"; onLyricsSet()
         message = if (l.synced) "Lirik bertanda waktu dipasang" else "Lirik dipasang tanpa tanda waktu"
     }
 
@@ -393,23 +406,120 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val l = Lrc.parse(text, "File")
                 if (l.lines.isEmpty()) { message = "File itu tidak berisi lirik"; return@launch }
-                lyrics = l; lyricsTitle = AudioDecoder.displayName(ctx, uri); lyricsOffsetMs = 0
+                lyrics = l; lyricsTitle = AudioDecoder.displayName(ctx, uri); onLyricsSet()
                 message = if (l.synced) "Lirik dari file dipasang" else "File tidak punya tanda waktu, lirik ditampilkan tanpa bergulir"
             } catch (e: Exception) { message = e.message ?: "Gagal membuka file lirik" }
         }
     }
 
-    fun nudgeLyrics(deltaMs: Long) { lyricsOffsetMs = (lyricsOffsetMs + deltaMs).coerceIn(-10_000, 10_000) }
+    private fun offsetKey() = "lyricsOffset:" + (musicName ?: "-")
 
-    fun clearLyrics() { lyrics = null; lyricsTitle = null; lyricsOffsetMs = 0 }
+    private fun setLyricsOffset(ms: Long) {
+        lyricsOffsetMs = ms.coerceIn(-60_000, 60_000)
+        prefs.edit().putLong(offsetKey(), lyricsOffsetMs).apply()
+        updateCues()
+    }
+
+    /** Called whenever new lyrics are set: restore the timing saved for this song. */
+    private fun onLyricsSet() {
+        lyricsOffsetMs = prefs.getLong(offsetKey(), 0L)
+        updateCues()
+    }
+
+    fun nudgeLyrics(deltaMs: Long) = setLyricsOffset(lyricsOffsetMs + deltaMs)
+
+    /** "This line starts now": aligns line [index] with the music that is playing at this moment. */
+    fun syncLineNow(index: Int) {
+        val l = lyrics ?: return
+        if (!l.synced || index !in l.lines.indices) return
+        if (!(musicPlaying || playing || recording)) { message = "Putar musiknya dulu, lalu ketuk saat baris itu mulai"; return }
+        setLyricsOffset(l.lines[index].timeMs - lyricsClockMs)
+        message = "Lirik disesuaikan: baris itu mulai di ${formatTime(lyricsClockMs)}"
+    }
+
+    fun resetLyricsOffset() = setLyricsOffset(0)
+
+    fun clearLyrics() { lyrics = null; lyricsTitle = null; lyricsOffsetMs = 0; updateCues() }
+
+    fun changeCueEnabled(on: Boolean) { cueEnabled = on; prefs.edit().putBoolean("cueEnabled", on).apply(); updateCues() }
+
+    fun changeCueClick(on: Boolean) { cueClickEnabled = on; prefs.edit().putBoolean("cueClick", on).apply(); updateCues() }
+
+    fun headphonesConnected(): Boolean {
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+        val heads = setOf(
+            android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, android.media.AudioDeviceInfo.TYPE_USB_HEADSET,
+            android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+        ) + if (android.os.Build.VERSION.SDK_INT >= 31) setOf(android.media.AudioDeviceInfo.TYPE_BLE_HEADSET) else emptySet()
+        return am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).any { it.type in heads }
+    }
+
+    /** Line starts (music frames) that get a count-in, for the audible tick. */
+    private fun updateCues() {
+        val l = lyrics
+        clicker.cues = if (l == null || !cueEnabled) LongArray(0)
+        else l.cueLines().map { ((l.lines[it].timeMs - lyricsOffsetMs).coerceAtLeast(0) * SAMPLE_RATE / 1000) }.toLongArray()
+        // the tick goes to the headphones only, so it can never end up in the recorded voice
+        clicker.enabled = cueEnabled && cueClickEnabled && headphonesConnected()
+    }
+
+    // ================= Backing track preview =================
+    private fun rebuildMusicPlayer() {
+        musicPlayer?.release()
+        musicPlayerJob?.cancel()
+        musicPlayer = null; musicPlaying = false; musicPos = 0
+        val f = playbackMusic() ?: return
+        val src = PcmFileSource(f)
+        val e = MixEngine(SAMPLE_RATE, null, src, 0).apply { params = effectiveMix(); clicker = this@MainViewModel.clicker }
+        val p = MixPlayer(e) { src.close() }
+        engines[p] = e
+        musicPlayer = p
+        musicPlayerJob = viewModelScope.launch {
+            launch { p.playing.collect { musicPlaying = it; if (it) focus.acquire() else if (!recording && !playing) focus.release() } }
+            launch { p.position.collect { musicPos = it; if (!recording && !playing) lyricsClockMs = it * 1000 / SAMPLE_RATE } }
+        }
+    }
+
+    val musicTotalFrames: Long get() = musicFrames
+
+    /** The music file or its source may have changed: start the preview player afresh. */
+    private fun rebuildMusicPlayerIfNeeded() {
+        musicPlayer?.let { engines.remove(it) }
+        rebuildMusicPlayer()
+    }
+
+    fun toggleMusic() {
+        if (musicPlayer == null) rebuildMusicPlayer()
+        val p = musicPlayer ?: return
+        if (p.playing.value) p.pause() else { player?.pause(); updateCues(); p.play() }
+    }
+
+    fun stopMusic() { musicPlayer?.let { it.pause(); it.seek(0) }; lyricsClockMs = 0 }
+
+    fun restartMusic() {
+        if (musicPlayer == null) rebuildMusicPlayer()
+        val p = musicPlayer ?: return
+        player?.pause(); updateCues()
+        p.seek(0); p.play()
+    }
+
+    fun seekMusic(fraction: Float) {
+        if (musicPlayer == null) rebuildMusicPlayer()
+        val p = musicPlayer ?: return
+        p.seek((fraction * p.totalFrames).toLong())
+        lyricsClockMs = (fraction * p.totalFrames).toLong() * 1000 / SAMPLE_RATE
+    }
 
     // ================= Recording =================
     fun startRecording() {
         if (recording || busyText != null) return
         stopPreview()
+        updateCues()
         val s = RecordingSession(
             ctx, playbackMusic(),
-            mixParams = { effectiveMix() }, monitor = monitorEnabled, monitorLevel = { monitorLevel }, rawMic = rawMic
+            mixParams = { effectiveMix() }, monitor = monitorEnabled, monitorLevel = { monitorLevel }, rawMic = rawMic,
+            clicker = clicker
         )
         try {
             s.start()
@@ -473,6 +583,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun updateMix(f: (MixParams) -> MixParams) {
         mix = f(mix)
         player?.let { engineFor(it)?.params = effectiveMix() }
+        musicPlayer?.let { engineFor(it)?.params = effectiveMix() }
     }
 
     fun applyPreset(p: Preset) {
@@ -511,6 +622,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun rebuildPlayer() {
+        rebuildMusicPlayerIfNeeded()
         player?.let { old -> engines.remove(old); old.release() }
         playerJob?.cancel()
         playing = false
@@ -521,14 +633,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         engines[p] = engine
         player = p
         playerJob = viewModelScope.launch {
-            launch { p.playing.collect { playing = it; if (it) focus.acquire() else if (!recording) focus.release() } }
-            launch { p.position.collect { playPos = it; if (!recording) lyricsClockMs = it * 1000 / SAMPLE_RATE } }
+            launch { p.playing.collect { playing = it; if (it) focus.acquire() else if (!recording && !musicPlaying) focus.release() } }
+            launch { p.position.collect { playPos = it; if (!recording && playing) lyricsClockMs = it * 1000 / SAMPLE_RATE } }
         }
     }
 
     fun togglePlay() {
         val p = player ?: return
-        if (p.playing.value) p.pause() else p.play()
+        if (p.playing.value) p.pause() else { musicPlayer?.pause(); p.play() }
     }
 
     fun seek(fraction: Float) {
@@ -538,7 +650,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val totalFrames: Long get() = player?.totalFrames ?: 0L
 
-    fun stopPreview() { player?.pause() }
+    fun stopPreview() { player?.pause(); musicPlayer?.pause() }
 
     // ================= Export =================
     fun export(format: ExportFormat, publish: Boolean) {
@@ -590,6 +702,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         session?.stop()
         player?.release()
+        musicPlayer?.release()
         focus.release()
         super.onCleared()
     }

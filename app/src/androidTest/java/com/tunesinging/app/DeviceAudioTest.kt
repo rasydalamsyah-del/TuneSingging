@@ -16,6 +16,7 @@ import com.tunesinging.app.audio.MixPlayer
 import com.tunesinging.app.audio.PcmFileSource
 import com.tunesinging.app.audio.RecordingSession
 import com.tunesinging.app.audio.SAMPLE_RATE
+import com.tunesinging.app.dsp.CueClicker
 import com.tunesinging.app.dsp.KeyDetector
 import com.tunesinging.app.dsp.MixEngine
 import com.tunesinging.app.dsp.MixParams
@@ -172,6 +173,30 @@ class DeviceAudioTest {
         Log.i("TuneSingingTest", "recorded $secs s, latency ${take.latencyFrames} frames measured=${take.latencyMeasured}")
         assertTrue("recorded length $secs", secs in 1.5..4.0)
         assertTrue(take.latencyFrames in 0..SAMPLE_RATE * 2L)
+    }
+
+    @Test fun backingPreviewWithCountInWhileRecordingDoesNotClash() {
+        val song = makeSongWav(SAMPLE_RATE, 6.0, 262.0)
+        val pcm = File(dir, "preview_music.pcm")
+        AudioDecoder.decodeToStereoPcm(ctx, Uri.fromFile(song), pcm)
+        val clicker = CueClicker(SAMPLE_RATE).apply { cues = longArrayOf(4L * SAMPLE_RATE); enabled = true }
+        val src = PcmFileSource(pcm)
+        val engine = MixEngine(SAMPLE_RATE, null, src, 0).apply { this.clicker = clicker }
+        val preview = MixPlayer(engine) { src.close() }
+        preview.play()
+        Thread.sleep(1200)
+        val previewPos = preview.position.value
+        // worst case: the recorder starts while the preview is still playing (the app pauses it first)
+        val rec = RecordingSession(ctx, pcm, { MixParams() }, monitor = false, monitorLevel = { 0f }, rawMic = false, clicker = clicker)
+        rec.start()
+        Thread.sleep(1500)
+        val take = rec.stop()
+        preview.pause()
+        preview.release()
+        Log.i("TuneSingingTest", "preview at $previewPos frames, take ${take?.voice?.size} samples")
+        assertTrue("preview did not play", previewPos > SAMPLE_RATE / 2)
+        assertNotNull(take)
+        assertTrue(take!!.voice.size > SAMPLE_RATE)
     }
 
     @Test fun previewPlayerAdvances() {

@@ -264,3 +264,49 @@ class LrcTest {
         assertEquals("Lagu Saja" to "", Lrc.guessTitleArtist("Lagu Saja.m4a"))
     }
 }
+
+class CueTest {
+    private val lrc = Lrc.parse("[00:10.00]Satu\n[00:13.00]Dua\n[00:16.00]Tiga\n[00:40.00]Empat\n[00:43.00]Lima")
+
+    @Test fun cueLinesAreFirstAndAfterPauses() {
+        assertEquals(listOf(0, 3), lrc.cueLines())
+    }
+
+    @Test fun countInRunsThreeSecondsBeforeCueLines() {
+        assertEquals(null, lrc.cueAt(5000))
+        assertEquals(LyricCue(0, 2500), lrc.cueAt(7500))
+        assertEquals(null, lrc.cueAt(11000))           // inside the phrase
+        assertEquals(null, lrc.cueAt(12500))           // next line follows closely, no cue
+        assertEquals(LyricCue(3, 1000), lrc.cueAt(39000))
+        assertEquals(null, lrc.cueAt(40000))
+    }
+
+    @Test fun clickerTicksOnlyBeforeCues() {
+        val sr = 48000
+        val c = CueClicker(sr).apply { cues = longArrayOf(10L * sr); enabled = true }
+        val buf = FloatArray(sr * 12 * 2)
+        // render in odd-sized blocks like the audio thread does
+        var pos = 0L
+        val block = FloatArray(777 * 2)
+        while (pos < sr * 12L) {
+            java.util.Arrays.fill(block, 0f)
+            val n = minOf(777L, sr * 12L - pos).toInt()
+            c.mix(pos, block, n)
+            System.arraycopy(block, 0, buf, (pos * 2).toInt(), n * 2)
+            pos += n
+        }
+        fun energy(fromSec: Double, toSec: Double): Double {
+            var e = 0.0
+            for (i in (fromSec * sr).toInt() until (toSec * sr).toInt()) e += buf[2 * i] * buf[2 * i].toDouble()
+            return e
+        }
+        assertTrue(energy(7.0, 7.05) > 1.0)    // tick 3
+        assertTrue(energy(8.0, 8.05) > 1.0)    // tick 2
+        assertTrue(energy(9.0, 9.05) > 1.0)    // tick 1
+        assertEquals(0.0, energy(0.0, 6.9), 0.0)
+        assertEquals(0.0, energy(9.1, 12.0), 0.0)
+        c.enabled = false
+        java.util.Arrays.fill(block, 0f); c.mix(7L * sr, block, 777)
+        assertTrue(block.all { it == 0f })
+    }
+}

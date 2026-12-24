@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
@@ -154,7 +155,22 @@ private fun RecordScreen(vm: MainViewModel, goStudio: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary
                 )
             }
-            if (vm.musicPeaks.isNotEmpty()) { Spacer(Modifier.height(8.dp)); Waveform(vm.musicPeaks, color = MaterialTheme.colorScheme.secondary) }
+            if (vm.musicPeaks.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                val mt = vm.musicTotalFrames.coerceAtLeast(1)
+                val mf = (vm.musicPos.toFloat() / mt).coerceIn(0f, 1f)
+                Waveform(vm.musicPeaks, color = MaterialTheme.colorScheme.secondary, progress = mf)
+                Slider(value = mf, onValueChange = { vm.seekMusic(it) }, enabled = !busy)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FilledIconButton(onClick = { vm.toggleMusic() }, enabled = !busy) {
+                        Icon(if (vm.musicPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (vm.musicPlaying) "Jeda musik" else "Putar musik")
+                    }
+                    IconButton(onClick = { vm.stopMusic() }, enabled = !busy) { Icon(Icons.Filled.Stop, "Stop musik") }
+                    IconButton(onClick = { vm.restartMusic() }, enabled = !busy) { Icon(Icons.Filled.Replay, "Ulang dari awal") }
+                    Spacer(Modifier.width(8.dp))
+                    Text("${formatTime(vm.musicPos * 1000 / SAMPLE_RATE)} / ${formatTime(mt * 1000 / SAMPLE_RATE)}", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { pickMusic.launch(arrayOf("audio/*")) }, enabled = !busy && !vm.recording) {

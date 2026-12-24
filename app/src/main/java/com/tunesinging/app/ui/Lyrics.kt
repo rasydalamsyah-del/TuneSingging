@@ -49,7 +49,20 @@ fun LyricsCard(vm: MainViewModel, height: Dp = 260.dp, showTools: Boolean = true
             Text("Cari lirik lagu supaya bisa dibaca sambil bernyanyi. Baris yang sedang dinyanyikan akan menyala.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
-            val idx = l.indexAt(vm.lyricsClockMs + vm.lyricsOffsetMs)
+            val t = vm.lyricsClockMs + vm.lyricsOffsetMs
+            val idx = l.indexAt(t)
+            val cue = if (vm.cueEnabled) l.cueAt(t) else null
+            val running = vm.recording || vm.musicPlaying || vm.playing
+            if (cue != null && running) {
+                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+                    Text("${(cue.msLeft + 999) / 1000}", fontSize = 56.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.tertiary)
+                    Text("Siap-siap: ${l.lines[cue.index].text}", textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
+                }
+            } else if (idx < 0 && l.synced && l.lines.isNotEmpty() && running) {
+                val left = (l.lines[0].timeMs - t).coerceAtLeast(0)
+                Text("Lirik mulai dalam ${MainViewModel.formatTime(left + 999)}", modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.secondary)
+            }
             val state = rememberLazyListState()
             LaunchedEffect(idx) { if (idx >= 0) state.animateScrollToItem((idx - 1).coerceAtLeast(0)) }
             LazyColumn(state = state, modifier = Modifier.fillMaxWidth().heightIn(max = height)) {
@@ -57,7 +70,9 @@ fun LyricsCard(vm: MainViewModel, height: Dp = 260.dp, showTools: Boolean = true
                     val current = i == idx
                     Text(
                         line.text.ifBlank { "♪" },
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable(enabled = l.synced && running) { vm.syncLineNow(i) }
+                            .padding(vertical = 4.dp),
                         textAlign = TextAlign.Center,
                         fontSize = if (current) 24.sp else 19.sp,
                         lineHeight = if (current) 30.sp else 25.sp,
@@ -72,15 +87,26 @@ fun LyricsCard(vm: MainViewModel, height: Dp = 260.dp, showTools: Boolean = true
                 }
             }
             if (l.synced) {
-                Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { vm.nudgeLyrics(-500) }) { Text("Lirik −0,5 dtk") }
-                    OutlinedButton(onClick = { vm.nudgeLyrics(500) }) { Text("Lirik +0,5 dtk") }
+                Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    TextButton(onClick = { vm.nudgeLyrics(-500) }) { Text("−0,5") }
+                    TextButton(onClick = { vm.nudgeLyrics(-100) }) { Text("−0,1") }
+                    TextButton(onClick = { vm.nudgeLyrics(100) }) { Text("+0,1") }
+                    TextButton(onClick = { vm.nudgeLyrics(500) }) { Text("+0,5") }
+                    if (vm.lyricsOffsetMs != 0L) TextButton(onClick = { vm.resetLyricsOffset() }) { Text("Reset") }
                 }
                 Text(
-                    if (vm.lyricsOffsetMs == 0L) "Tekan + kalau lirik terasa telat, − kalau terlalu cepat."
-                    else "Lirik digeser %+.1f detik".format(vm.lyricsOffsetMs / 1000f),
+                    (if (vm.lyricsOffsetMs == 0L) "Waktu lirik asli. " else "Lirik digeser %+.1f detik (tersimpan untuk lagu ini). ".format(vm.lyricsOffsetMs / 1000f)) +
+                        "Tekan + kalau lirik telat, − kalau terlalu cepat. Atau putar musik lalu ketuk baris lirik tepat saat baris itu mulai dinyanyikan.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (showTools) {
+                    OutlinedButton(onClick = { vm.syncLineNow(0) }, enabled = running, modifier = Modifier.padding(top = 4.dp)) {
+                        Text("Ketuk saat baris pertama mulai")
+                    }
+                    SwitchRow("Aba-aba 3-2-1 sebelum masuk", vm.cueEnabled, sub = "Hitungan muncul sebelum baris pertama dan setelah jeda musik") { vm.changeCueEnabled(it) }
+                    if (vm.cueEnabled) SwitchRow("Bunyi klik aba-aba", vm.cueClickEnabled,
+                        sub = "Hanya terdengar lewat earphone, jadi tidak ikut terekam. Tanpa earphone aba-aba tampil di layar saja.") { vm.changeCueClick(it) }
+                }
             } else {
                 Text("Lirik ini tidak punya tanda waktu, jadi tidak bergulir sendiri.", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)

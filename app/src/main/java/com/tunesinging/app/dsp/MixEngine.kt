@@ -19,6 +19,8 @@ class MixEngine(
     private val baseOffsetFrames: Long
 ) {
     @Volatile var params = MixParams()
+    /** Count-in ticks, only for the backing-track preview (never set for the mix or export). */
+    var clicker: CueClicker? = null
 
     private val reverb = Reverb(sr)
     private val echo = Echo(sr)
@@ -75,5 +77,6 @@ class MixEngine(
             limiter.process(io)
             out[2 * i] = io[0]; out[2 * i + 1] = io[1]
         }
+        clicker?.mix(start, out, count)
     }
 }

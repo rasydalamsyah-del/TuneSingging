@@ -3,7 +3,26 @@ package com.tunesinging.app.dsp
 /** One lyric line; [timeMs] < 0 for unsynced (plain) lyrics. */
 data class LyricLine(val timeMs: Long, val text: String)
 
+/** A count-in before a lyric line that follows a pause: [msLeft] until line [index] starts. */
+data class LyricCue(val index: Int, val msLeft: Long)
+
 data class Lyrics(val lines: List<LyricLine>, val synced: Boolean, val source: String) {
+    /** Lines that come after a pause of at least [gapMs] (and the first line): the singer needs a cue there. */
+    fun cueLines(gapMs: Long = 6000): List<Int> {
+        if (!synced) return emptyList()
+        return lines.indices.filter { it == 0 || lines[it].timeMs - lines[it - 1].timeMs >= gapMs }
+    }
+
+    /** The count-in that is running at lyric time [ms], if any (within [leadMs] before a cue line). */
+    fun cueAt(ms: Long, leadMs: Long = 3000, gapMs: Long = 6000): LyricCue? {
+        if (!synced || lines.isEmpty()) return null
+        val next = indexAt(ms) + 1
+        if (next !in lines.indices) return null
+        if (next != 0 && lines[next].timeMs - lines[next - 1].timeMs < gapMs) return null
+        val left = lines[next].timeMs - ms
+        return if (left in 1..leadMs) LyricCue(next, left) else null
+    }
+
     /** Index of the line being sung at [ms] (music time), or -1 before the first line. */
     fun indexAt(ms: Long): Int {
         if (!synced || lines.isEmpty()) return -1
