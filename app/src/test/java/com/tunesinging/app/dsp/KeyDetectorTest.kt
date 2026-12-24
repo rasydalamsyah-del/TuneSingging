@@ -310,3 +310,40 @@ class CueTest {
         assertTrue(block.all { it == 0f })
     }
 }
+
+/** Count-in placement on realistic, made-up LRC timings. */
+class CueRealisticTest {
+    private fun lrc(vararg t: Pair<Double, String>) =
+        Lrc.parse(t.joinToString("\n") { (sec, txt) -> "[%02d:%05.2f]%s".format((sec / 60).toInt(), sec % 60, txt) })
+
+    @Test fun slowBalladCuesOnlySectionStarts() {
+        // slow song: lines about 7-8 s apart, interlude of 22 s, chorus after a 13 s breath
+        val l = lrc(
+            18.0 to "verse satu a", 25.5 to "verse satu b", 33.0 to "verse satu c", 40.2 to "verse satu d",
+            53.5 to "reff a", 61.0 to "reff b", 68.4 to "reff c", 76.0 to "reff d",
+            98.0 to "verse dua a", 105.4 to "verse dua b", 113.0 to "verse dua c", 120.5 to "verse dua d",
+            133.8 to "reff a", 141.2 to "reff b", 148.9 to "reff c", 156.3 to "reff d"
+        )
+        assertEquals(listOf(0, 4, 8, 12), l.cueLines())
+        // no count-in in the middle of a verse
+        assertEquals(null, l.cueAt(30_500))
+        assertEquals(LyricCue(4, 2500), l.cueAt(51_000))
+        assertEquals(LyricCue(8, 1000), l.cueAt(97_000))
+    }
+
+    @Test fun fastSongCuesAfterShortInstrumental() {
+        val l = lrc(5.0 to "a", 8.0 to "b", 11.0 to "c", 14.0 to "d", 24.0 to "e", 27.0 to "f", 30.0 to "g")
+        assertEquals(listOf(0, 4), l.cueLines())
+    }
+
+    @Test fun emptyLrcLinesMarkInstrumentalBreaks() {
+        val l = lrc(10.0 to "a", 17.0 to "b", 24.0 to "c", 30.0 to "", 34.0 to "d", 41.0 to "e")
+        assertEquals(listOf(0, 4), l.cueLines())
+        assertEquals(LyricCue(4, 2000), l.cueAt(32_000))
+    }
+
+    @Test fun everyLineEvenlySpacedGetsOnlyTheFirstCue() {
+        val l = lrc(*Array(20) { (10.0 + it * 7.5) to "baris $it" })
+        assertEquals(listOf(0), l.cueLines())
+    }
+}

@@ -7,18 +7,50 @@ data class LyricLine(val timeMs: Long, val text: String)
 data class LyricCue(val index: Int, val msLeft: Long)
 
 data class Lyrics(val lines: List<LyricLine>, val synced: Boolean, val source: String) {
-    /** Lines that come after a pause of at least [gapMs] (and the first line): the singer needs a cue there. */
-    fun cueLines(gapMs: Long = 6000): List<Int> {
-        if (!synced) return emptyList()
-        return lines.indices.filter { it == 0 || lines[it].timeMs - lines[it - 1].timeMs >= gapMs }
+    /**
+     * Lines that start a new sung section and get a count-in: the first sung line, a line
+     * after an instrumental marker (an empty LRC line), and a line whose gap to the
+     * previous one is clearly longer than this song's normal line-to-line gap. Slow
+     * songs have long gaps between every line, so a fixed threshold would cue them all.
+     */
+    fun cueLines(minGapMs: Long = 6000): List<Int> = if (synced) cueCache(minGapMs) else emptyList()
+
+    private val cueMemo = HashMap<Long, List<Int>>()
+
+    private fun cueCache(minGapMs: Long): List<Int> = cueMemo.getOrPut(minGapMs) {
+        val sung = lines.indices.filter { lines[it].text.isNotBlank() && lines[it].text != "♪" }
+        if (sung.isEmpty()) return@getOrPut emptyList()
+        val normal = ArrayList<Long>()
+        for (k in 1 until sung.size) {
+            val a = sung[k - 1]; val b = sung[k]
+            if (b == a + 1) normal.add(lines[b].timeMs - lines[a].timeMs)
+        }
+        val median = if (normal.isEmpty()) 4000L else normal.sorted()[normal.size / 2]
+        val threshold = maxOf(minGapMs, (median * 1.6).toLong())
+        val out = ArrayList<Int>()
+        out.add(sung[0])
+        for (k in 1 until sung.size) {
+            val a = sung[k - 1]; val b = sung[k]
+            val gap = lines[b].timeMs - lines[a].timeMs
+            val marker = (a + 1 until b).lastOrNull()
+            val afterMarker = marker != null && lines[b].timeMs - lines[marker].timeMs >= 2500
+            if (afterMarker || gap >= threshold) out.add(b)
+        }
+        out
     }
 
     /** The count-in that is running at lyric time [ms], if any (within [leadMs] before a cue line). */
     fun cueAt(ms: Long, leadMs: Long = 3000, gapMs: Long = 6000): LyricCue? {
         if (!synced || lines.isEmpty()) return null
-        val next = indexAt(ms) + 1
-        if (next !in lines.indices) return null
-        if (next != 0 && lines[next].timeMs - lines[next - 1].timeMs < gapMs) return null
+        val cues = cueLines(gapMs)
+        // first cue line that has not started yet
+        var lo = 0; var hi = cues.size
+        while (lo < hi) { val m = (lo + hi) ushr 1; if (lines[cues[m]].timeMs <= ms) lo = m + 1 else hi = m }
+        if (lo >= cues.size) return null
+        val next = cues[lo]
+        // only if no other sung line comes before it (the singer is not mid-phrase)
+        val cur = indexAt(ms)
+        if (cur >= 0 && (cur + 1 until next).any { lines[it].text.isNotBlank() && lines[it].text != "♪" }) return null
         val left = lines[next].timeMs - ms
         return if (left in 1..leadMs) LyricCue(next, left) else null
     }
