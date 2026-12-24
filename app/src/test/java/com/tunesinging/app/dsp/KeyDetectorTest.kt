@@ -1,0 +1,160 @@
+package com.tunesinging.app.dsp
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.pow
+import kotlin.math.sin
+
+class KeyDetectorTest {
+    private val sr = 48000
+
+    /** Simple "song": chords made of harmonic tones, each lasting [beat] seconds, with a bass note. */
+    private fun song(chords: List<IntArray>, beat: Double = 1.0, a4: Double = 440.0, repeats: Int = 3): StereoSource {
+        val per = (beat * sr).toInt()
+        val total = per * chords.size * repeats
+        val data = FloatArray(total * 2)
+        var t0 = 0
+        repeat(repeats) {
+            for (ch in chords) {
+                for ((idx, midi) in ch.withIndex()) {
+                    val hz = a4 * 2.0.pow((midi - 69) / 12.0)
+                    val amp = if (idx == 0) 0.12 else 0.08
+                    for (i in 0 until per) {
+                        val env = minOf(1.0, i / 2000.0) * minOf(1.0, (per - i) / 2000.0)
+                        var v = 0.0
+                        for (h in 1..4) v += sin(2 * PI * hz * h * i / sr) / h
+                        val s = (amp * env * v).toFloat()
+                        data[2 * (t0 + i)] += s; data[2 * (t0 + i) + 1] += s
+                    }
+                }
+                t0 += per
+            }
+        }
+        return object : StereoSource {
+            override val frames = total.toLong()
+            override fun read(start: Long, dst: FloatArray, count: Int) {
+                for (i in 0 until count) {
+                    val f = start + i
+                    if (f in 0 until frames) { dst[2 * i] = data[(2 * f).toInt()]; dst[2 * i + 1] = data[(2 * f + 1).toInt()] }
+                    else { dst[2 * i] = 0f; dst[2 * i + 1] = 0f }
+                }
+            }
+        }
+    }
+
+    // MIDI helpers: C4 = 60
+    private val cMajorSong = listOf(
+        intArrayOf(48, 60, 64, 67),   // C
+        intArrayOf(53, 65, 69, 72),   // F
+        intArrayOf(55, 67, 71, 74),   // G
+        intArrayOf(48, 60, 64, 67),   // C
+        intArrayOf(45, 57, 60, 64),   // Am
+        intArrayOf(55, 67, 71, 74),   // G
+        intArrayOf(48, 60, 64, 67)    // C
+    )
+    private val eMinorSong = listOf(
+        intArrayOf(40, 52, 55, 59),   // Em
+        intArrayOf(45, 57, 60, 64),   // Am
+        intArrayOf(47, 59, 63, 66),   // B (harmonic minor V)
+        intArrayOf(40, 52, 55, 59),   // Em
+        intArrayOf(48, 60, 64, 67),   // C
+        intArrayOf(47, 59, 63, 66),   // B
+        intArrayOf(40, 52, 55, 59)    // Em
+    )
+
+    @Test fun detectsCMajor() {
+        val k = KeyDetector.analyze(song(cMajorSong), sr)
+        assertEquals("got ${k.name}", 0, k.tonic)
+        assertEquals(false, k.minor)
+        assertEquals(0.0, k.tuningCents.toDouble(), 6.0)
+    }
+
+    /** Chords of "Yang Lain Boleh Hilang Asal Kau Jangan" (C, F, Am, G, Dm) as listed on chord sites. */
+    @Test fun detectsUsersSongKeyCMajor() {
+        val prog = listOf(
+            intArrayOf(48, 60, 64, 67), intArrayOf(53, 65, 69, 72), intArrayOf(45, 57, 60, 64),
+            intArrayOf(55, 67, 71, 74), intArrayOf(50, 62, 65, 69), intArrayOf(55, 67, 71, 74),
+            intArrayOf(48, 60, 64, 67)
+        )
+        val k = KeyDetector.analyze(song(prog), sr)
+        assertEquals("got ${k.name}", 0, k.tonic)
+        assertEquals(false, k.minor)
+    }
+
+    @Test fun lowMaleVoiceOctaveBelowIsJudgedByPitchClass() {
+        // C major song; singer an octave below a female line, 13 cents sharp, singing C3 E3 G3
+        val k = KeyDetector.analyze(song(cMajorSong), sr)
+        val notes = doubleArrayOf(48.13, 52.13, 55.13)
+        val x = FloatArray(sr * 3) { i ->
+            val hz = 440.0 * 2.0.pow((notes[i / sr] - 69) / 12)
+            (0.3 * sin(2 * PI * hz * i / sr)).toFloat()
+        }
+        val r = PitchAnalyzer.analyze(x, sr, 0, ScaleType.MAJOR, k.tuningCents, k, 0)!!
+        assertTrue("in tune ${r.inTunePercent}", r.inTunePercent > 90f)
+        assertEquals(13.0, r.meanAbsCents.toDouble(), 5.0)
+    }
+
+    @Test fun detectsEMinor() {
+        val k = KeyDetector.analyze(song(eMinorSong), sr)
+        assertEquals("got ${k.name}", 4, k.tonic)
+        assertEquals(true, k.minor)
+        assertEquals(ScaleType.MINOR, k.scale)
+    }
+
+    @Test fun detectsTransposedKeyAndDetunedReference() {
+        // C major progression played 2 semitones up (D major) on an instrument tuned to A = 446 Hz (+23.5 cents)
+        val dMajor = cMajorSong.map { c -> IntArray(c.size) { c[it] + 2 } }
+        val k = KeyDetector.analyze(song(dMajor, a4 = 446.0), sr)
+        assertEquals("got ${k.name}", 2, k.tonic)
+        assertEquals(false, k.minor)
+        assertEquals(23.5, k.tuningCents.toDouble(), 6.0)
+        assertTrue(k.chromaFrames > 10)
+    }
+
+    @Test fun strongNotesFollowTheChords() {
+        val k = KeyDetector.analyze(song(cMajorSong), sr)
+        // second chord (F major: F A C) sits between 1 s and 2 s
+        val notes = k.strongNotes((1.5 * sr).toLong()).toSet()
+        assertTrue("strong notes $notes", notes.containsAll(setOf(5, 9)) || notes.containsAll(setOf(5, 0)))
+    }
+
+    @Test fun autoTuneFollowsSongTuning() {
+        // song tuned +30 cents; singer at 225 Hz should be pulled to A3 of the song (220 Hz * 2^(30/1200) = 223.9 Hz)
+        val x = FloatArray(sr * 2) { val ph = (225.0 * it / sr) % 1.0; (0.4 * (2 * ph - 1)).toFloat() }
+        val y = PitchCorrector.process(x, sr, 0, ScaleType.MAJOR, 1.0, 0.0, refCents = 30.0)
+        val f0 = PitchDetector.track(y, sr).filter { it > 0f }.sorted()
+        assertEquals(223.85, f0[f0.size / 2].toDouble(), 2.0)
+    }
+
+    @Test fun pitchReportMeasuresAccuracyAndMatch() {
+        val k = KeyDetector.analyze(song(cMajorSong), sr)
+        // singer holds E4 (in key, part of C chord) for 1 s, then sings 25+ cents flat for 1 s
+        val e4 = 329.63
+        val x = FloatArray(sr * 2) { i ->
+            val hz = if (i < sr) e4 else e4 * 2.0.pow(-0.4 / 12)
+            (0.3 * sin(2 * PI * hz * i / sr)).toFloat()
+        }
+        val r = PitchAnalyzer.analyze(x, sr, k.tonic, k.scale, k.tuningCents, k, 0)
+        assertNotNull(r)
+        r!!
+        assertEquals(64, r.commonMidi)
+        assertTrue("in tune ${r.inTunePercent}", r.inTunePercent in 35f..65f)
+        assertTrue("mean cents ${r.meanAbsCents}", r.meanAbsCents in 12f..30f)
+        // first second matches the C chord (E is a chord tone); second second is over F chord (E not in it)
+        assertTrue("match ${r.matchSongPercent}", r.matchSongPercent in 30f..70f)
+        assertEquals("E4", PitchAnalyzer.noteName(64))
+    }
+
+    @Test fun suaraRudiPresetIsFirstAndShapedForTheVoice() {
+        val p = Presets.all.first()
+        assertEquals("Suara Rudi", p.name)
+        assertEquals(100f, p.vocal.lowCutHz)
+        assertTrue(p.vocal.gateEnabled && p.vocal.gateThresholdDb == -35f)
+        assertTrue(p.vocal.presenceDb > 2f)
+        assertEquals(0, p.vocal.tuneKey); assertEquals(ScaleType.MAJOR, p.vocal.tuneScale)
+        assertTrue("natural, not robotic", p.vocal.tuneStrength <= 0.6f && p.vocal.tuneSpeedMs >= 60f)
+    }
+}

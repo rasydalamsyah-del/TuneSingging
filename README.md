@@ -13,7 +13,9 @@ Aplikasi Android untuk merekam suara, menghaluskannya supaya enak didengar, lalu
 - **Auto-Tune**: deteksi nada YIN + geser nada TD-PSOLA ke kunci dan tangga nada pilihan (Mayor, Minor, Pentatonik, Kromatik), kekuatan, kecepatan, dan transpose ±12 semitone.
 - **Warna suara**: EQ (hangat, kurangi bindeng, kejelasan, kilau), de-esser split-band Linkwitz-Riley, kompresor soft-knee, saturasi.
 - **Ruang & mix (langsung terdengar)**: reverb Freeverb stereo, echo ping-pong, efek suara tebal (double tracking), pengurang vokal asli lagu (trik karaoke tengah-samping), volume suara/musik, limiter look-ahead.
-- **Preset**: Natural, Halus & Lembut, Studio Bersih, Pop Modern, Aula Konser, Auto-Tune Kuat, Karaoke, Radio, Suara Tebal.
+- **Preset**: Suara Rudi (dibuat dari analisis rekaman Rudi: potong 100 Hz, jernih 3-5 kHz, gate -35 dB, C mayor), Natural, Halus & Lembut, Studio Bersih, Pop Modern, Aula Konser, Auto-Tune Kuat, Karaoke, Radio, Suara Tebal.
+- **Ikuti lagu asli**: kunci (Krumhansl-Schmuckler pada chromagram) dan stem lagu (selisih dari A=440) dideteksi otomatis saat musik diimpor, lalu dipakai Auto-Tune dengan kekuatan sedang supaya tetap natural.
+- **Cek nada**: wilayah nada, persen nada yang tepat, rata-rata meleset (sen), dan seberapa sering nadamu cocok dengan nada yang sedang berbunyi di lagu.
 - **Ekspor** WAV atau M4A (AAC 192 kbps lewat `MediaCodec` + `MediaMuxer`) ke `Music/TuneSinging`, dan bagikan ke aplikasi lain.
 
 Semua pemrosesan suara ditulis sendiri di Kotlin (`app/src/main/java/com/tunesinging/app/dsp`) dan diuji dengan unit test (`app/src/test`).

@@ -14,6 +14,7 @@ import com.tunesinging.app.audio.MixPlayer
 import com.tunesinging.app.audio.PcmFileSource
 import com.tunesinging.app.audio.RecordingSession
 import com.tunesinging.app.audio.SAMPLE_RATE
+import com.tunesinging.app.dsp.KeyDetector
 import com.tunesinging.app.dsp.MixEngine
 import com.tunesinging.app.dsp.MixParams
 import com.tunesinging.app.dsp.Presets
@@ -64,6 +65,33 @@ class DeviceAudioTest {
         val r = AudioDecoder.decodeToStereoPcm(ctx, Uri.fromFile(wav), out)
         assertEquals(3.0 * SAMPLE_RATE, r.frames.toDouble(), SAMPLE_RATE * 0.05)
         PcmFileSource(out).use { assertEquals(880.0, zeroCrossingsPerSecond(it, SAMPLE_RATE / 2L).toDouble(), 4.0) }
+    }
+
+    @Test fun importedSongKeyIsDetected() {
+        // C, F, Am, G, Dm, G, C, encoded to AAC and decoded back like a real imported song
+        val chords = listOf(intArrayOf(48, 60, 64, 67), intArrayOf(53, 65, 69, 72), intArrayOf(45, 57, 60, 64),
+            intArrayOf(55, 67, 71, 74), intArrayOf(50, 62, 65, 69), intArrayOf(55, 67, 71, 74), intArrayOf(48, 60, 64, 67))
+        val rate = 44100
+        val per = rate
+        val x = FloatArray(per * chords.size * 2 * 2)
+        for (rep in 0 until 2) for ((ci, ch) in chords.withIndex()) for (midi in ch) {
+            val hz = 440.0 * Math.pow(2.0, (midi - 69) / 12.0)
+            val base = (rep * chords.size + ci) * per
+            for (i in 0 until per) {
+                var v = 0.0
+                for (h in 1..4) v += sin(2 * PI * hz * h * i / rate) / h
+                val s = (0.06 * v * minOf(1.0, i / 2000.0)).toFloat()
+                x[2 * (base + i)] += s; x[2 * (base + i) + 1] += s
+            }
+        }
+        val wav = File(dir, "chords.wav")
+        WavWriter(wav, rate, 2).use { it.write(x) }
+        val pcm = File(dir, "chords.pcm")
+        AudioDecoder.decodeToStereoPcm(ctx, Uri.fromFile(wav), pcm)
+        val k = PcmFileSource(pcm).use { KeyDetector.analyze(it, SAMPLE_RATE) }
+        Log.i("TuneSingingTest", "detected key ${k.name}, tuning ${k.tuningCents} cents, confidence ${k.confidence}")
+        assertEquals(0, k.tonic)
+        assertEquals(false, k.minor)
     }
 
     @Test fun encodeM4aAndDecodeBack() {

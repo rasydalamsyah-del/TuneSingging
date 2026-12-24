@@ -85,6 +85,7 @@ import com.tunesinging.app.MainViewModel.Companion.formatTime
 import com.tunesinging.app.audio.ExportFormat
 import com.tunesinging.app.audio.SAMPLE_RATE
 import com.tunesinging.app.dsp.MusicScale
+import com.tunesinging.app.dsp.PitchAnalyzer
 import com.tunesinging.app.dsp.Presets
 import com.tunesinging.app.dsp.ScaleType
 import java.io.File
@@ -142,6 +143,17 @@ private fun RecordScreen(vm: MainViewModel, goStudio: () -> Unit) {
         SectionCard("Musik pengiring") {
             Text(vm.musicName?.let { "$it • ${formatTime(vm.musicFrames * 1000 / SAMPLE_RATE)}" } ?: "Belum ada musik. Pilih lagu instrumental/karaoke (MP3, M4A, WAV, OGG, FLAC).",
                 style = MaterialTheme.typography.bodyMedium)
+            if (vm.musicName != null) {
+                val k = vm.songKey
+                Text(
+                    when {
+                        vm.analyzingKey -> "Mendeteksi kunci lagu…"
+                        k != null -> "Kunci lagu: ${k.name}${MainViewModel.tuningText(k)}"
+                        else -> "Kunci lagu belum terdeteksi"
+                    },
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary
+                )
+            }
             if (vm.musicPeaks.isNotEmpty()) { Spacer(Modifier.height(8.dp)); Waveform(vm.musicPeaks, color = MaterialTheme.colorScheme.secondary) }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -282,6 +294,17 @@ private fun StudioScreen(vm: MainViewModel) {
 
         SectionCard("Nada (Auto-Tune)") {
             SwitchRow("Koreksi nada", v.tuneEnabled, sub = "Menarik suara yang fals ke nada terdekat di kunci lagu") { x -> vm.updateVocal { it.copy(tuneEnabled = x) } }
+            val sk = vm.songKey
+            if (vm.musicName != null) {
+                SwitchRow(
+                    "Ikuti kunci lagu asli", vm.followSongKey,
+                    sub = when {
+                        vm.analyzingKey -> "Mendeteksi kunci lagu…"
+                        sk != null -> "Terdeteksi ${sk.name}${MainViewModel.tuningText(sk)}, keyakinan ${(sk.confidence * 100).toInt()}%"
+                        else -> "Kunci lagu belum terdeteksi"
+                    }
+                ) { vm.setFollowSongKey(it) }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Dropdown("Kunci: ${MusicScale.NOTE_NAMES[v.tuneKey]}", MusicScale.NOTE_NAMES.toList()) { i -> vm.updateVocal { it.copy(tuneKey = i) } }
                 Dropdown("Tangga: ${v.tuneScale.label}", ScaleType.entries.map { it.label }) { i -> vm.updateVocal { it.copy(tuneScale = ScaleType.entries[i]) } }
@@ -289,6 +312,23 @@ private fun StudioScreen(vm: MainViewModel) {
             LabeledSlider("Kekuatan", v.tuneStrength, 0f..1f, pctText(v.tuneStrength), enabled = v.tuneEnabled) { x -> vm.updateVocal { it.copy(tuneStrength = x) } }
             LabeledSlider("Kecepatan", v.tuneSpeedMs, 0f..200f, if (v.tuneSpeedMs < 5f) "robotik" else "${v.tuneSpeedMs.toInt()} ms", enabled = v.tuneEnabled) { x -> vm.updateVocal { it.copy(tuneSpeedMs = x) } }
             LabeledSlider("Geser nada", v.transpose, -12f..12f, "%+d semitone".format(v.transpose.toInt())) { x -> vm.updateVocal { it.copy(transpose = Math.round(x).toFloat()) } }
+            Spacer(Modifier.height(4.dp))
+            OutlinedButton(onClick = { vm.analyzePitch() }, enabled = !busy) { Text("Cek nada saya") }
+            vm.pitchReport?.let { r ->
+                Spacer(Modifier.height(8.dp))
+                Text("Hasil cek nada (rekaman asli, kunci ${MusicScale.NOTE_NAMES[v.tuneKey]} ${v.tuneScale.label})", style = MaterialTheme.typography.labelLarge)
+                Text("Wilayah nada ${PitchAnalyzer.noteName(r.lowestMidi)} sampai ${PitchAnalyzer.noteName(r.highestMidi)}, paling sering ${PitchAnalyzer.noteName(r.commonMidi)}", style = MaterialTheme.typography.bodySmall)
+                Text("Tepat nada (selisih ≤ 25 sen): ${r.inTunePercent.toInt()}% • rata-rata meleset ${r.meanAbsCents.toInt()} sen", style = MaterialTheme.typography.bodySmall)
+                if (r.matchSongPercent >= 0f) Text("Cocok dengan nada yang sedang berbunyi di lagu: ${r.matchSongPercent.toInt()}%", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    when {
+                        r.inTunePercent >= 80f -> "Nadamu sudah dekat dengan lagu. Kekuatan Auto-Tune 30-50% sudah cukup supaya tetap natural."
+                        r.inTunePercent >= 55f -> "Sebagian nada meleset. Kekuatan 50-70% dengan kecepatan 60-90 ms akan merapikan tanpa terdengar robot."
+                        else -> "Banyak nada meleset dari kunci. Cek apakah kunci lagunya benar, lalu coba kekuatan 70-90%."
+                    },
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary
+                )
+            }
         }
 
         SectionCard("Warna suara") {

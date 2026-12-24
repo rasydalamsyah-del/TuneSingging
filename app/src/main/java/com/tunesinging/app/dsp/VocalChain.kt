@@ -12,6 +12,7 @@ data class VocalParams(
     val tuneScale: ScaleType = ScaleType.MAJOR,
     val tuneStrength: Float = 0.6f,     // 0..1
     val tuneSpeedMs: Float = 60f,       // 0 = robotic
+    val tuneRefCents: Float = 0f,       // song tuning relative to A=440 (from the key detector)
     val transpose: Float = 0f,          // semitones
     val warmthDb: Float = 1.5f,         // low shelf ~200 Hz
     val mudCutDb: Float = -2f,          // peaking ~350 Hz
@@ -40,7 +41,23 @@ data class MixParams(
 data class Preset(val name: String, val vocal: VocalParams, val mix: MixParams)
 
 object Presets {
+    /**
+     * Tuned for Rudi's voice: low-mid male range (about B2-G3) with strong rumble below
+     * 100 Hz, weak 3-5 kHz presence and room noise near -37 dB. Default key C major
+     * ("Yang Lain Boleh Hilang Asal Kau Jangan"); a detected song key overrides it.
+     */
+    val suaraRudi = Preset(
+        "Suara Rudi",
+        VocalParams(
+            lowCutHz = 100f, noiseReduction = 0.55f, gateEnabled = true, gateThresholdDb = -35f,
+            tuneEnabled = true, tuneKey = 0, tuneScale = ScaleType.MAJOR, tuneStrength = 0.5f, tuneSpeedMs = 90f,
+            warmthDb = 0f, mudCutDb = -2.5f, presenceDb = 3.5f, airDb = 2f, deEss = 0.45f, compression = 0.5f, saturation = 0.08f
+        ),
+        MixParams(reverbMix = 0.16f, reverbSize = 0.5f, reverbDamp = 0.55f)
+    )
+
     val all = listOf(
+        suaraRudi,
         Preset("Natural", VocalParams(), MixParams()),
         Preset(
             "Halus & Lembut",
@@ -114,7 +131,7 @@ object VocalChain {
             x = PitchCorrector.process(
                 x, sr, p.tuneKey, p.tuneScale,
                 if (p.tuneEnabled) p.tuneStrength.toDouble() else 0.0,
-                p.tuneSpeedMs.toDouble(), p.transpose.toDouble(), stage(0.37f, 0.85f)
+                p.tuneSpeedMs.toDouble(), p.transpose.toDouble(), p.tuneRefCents.toDouble(), stage(0.37f, 0.85f)
             )
         }
         progress(0.85f)

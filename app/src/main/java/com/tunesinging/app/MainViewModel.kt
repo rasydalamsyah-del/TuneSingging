@@ -19,9 +19,14 @@ import com.tunesinging.app.audio.PcmFileSource
 import com.tunesinging.app.audio.Peaks
 import com.tunesinging.app.audio.RecordingSession
 import com.tunesinging.app.audio.SAMPLE_RATE
+import com.tunesinging.app.dsp.KeyDetector
 import com.tunesinging.app.dsp.MixEngine
 import com.tunesinging.app.dsp.MixParams
+import com.tunesinging.app.dsp.PitchAnalyzer
+import com.tunesinging.app.dsp.PitchReport
 import com.tunesinging.app.dsp.Preset
+import com.tunesinging.app.dsp.Presets
+import com.tunesinging.app.dsp.SongKey
 import com.tunesinging.app.dsp.VocalChain
 import com.tunesinging.app.dsp.VocalParams
 import com.tunesinging.app.dsp.WavReader
@@ -49,6 +54,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var musicName by mutableStateOf<String?>(null); private set
     var musicFrames by mutableLongStateOf(0L); private set
     var musicPeaks by mutableStateOf(FloatArray(0)); private set
+    var songKey by mutableStateOf<SongKey?>(null); private set
+    var analyzingKey by mutableStateOf(false); private set
+    /** Use the key/tuning detected from the imported song for pitch correction. */
+    var followSongKey by mutableStateOf(prefsFollow(app))
+        private set
+    var pitchReport by mutableStateOf<PitchReport?>(null); private set
 
     // ---- busy / messages
     var busyText by mutableStateOf<String?>(null); private set
@@ -72,9 +83,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var latencyMeasured by mutableStateOf(true); private set
 
     // ---- processing
-    var vocal by mutableStateOf(VocalParams()); private set
-    var mix by mutableStateOf(MixParams()); private set
-    var presetName by mutableStateOf("Natural"); private set
+    var vocal by mutableStateOf(Presets.suaraRudi.vocal); private set
+    var mix by mutableStateOf(Presets.suaraRudi.mix); private set
+    var presetName by mutableStateOf(Presets.suaraRudi.name); private set
     var processed by mutableStateOf<FloatArray?>(null); private set
     var processedFor by mutableStateOf<VocalParams?>(null); private set
     val processedStale: Boolean get() = processed == null || processedFor != vocal
@@ -103,6 +114,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         musicFrames = musicFile.length() / 4
                         musicPeaks = peaks
                     }
+                    analyzeSongKey(announce = false)
                 }
                 if (takeFile.exists() && takeFile.length() > 44) {
                     val wav = WavReader.read(takeFile)
@@ -147,8 +159,58 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 musicName = name
                 musicFrames = r.frames
                 musicPeaks = peaks
-                message = "Musik siap: $name (${formatTime(r.frames * 1000 / SAMPLE_RATE)})"
+                songKey = null
+                pitchReport = null
                 rebuildPlayer()
+            }
+            analyzeSongKey(announce = true)
+        }
+    }
+
+    /** Detects key + tuning of the music; with [followSongKey] the auto-tune uses them. */
+    private suspend fun analyzeSongKey(announce: Boolean) {
+        if (!musicFile.exists()) return
+        withContext(Dispatchers.Main) { analyzingKey = true }
+        try {
+            val k = PcmFileSource(musicFile).use { KeyDetector.analyze(it, SAMPLE_RATE) }
+            withContext(Dispatchers.Main) {
+                songKey = k
+                if (followSongKey) applySongKeyToVocal(k, enableTune = announce)
+                if (announce) message = "Kunci lagu terdeteksi: ${k.name}" + tuningText(k) + if (followSongKey) ". Auto-Tune mengikuti kunci ini." else ""
+            }
+        } catch (e: Exception) {
+            withContext(Dispatchers.Main) { if (announce) message = "Kunci lagu tidak bisa dideteksi" }
+        } finally {
+            withContext(Dispatchers.Main) { analyzingKey = false }
+        }
+    }
+
+    private fun applySongKeyToVocal(k: SongKey, enableTune: Boolean) {
+        var v = vocal.copy(tuneKey = k.tonic, tuneScale = k.scale, tuneRefCents = k.tuningCents)
+        // a moderate, natural correction so the voice moves toward the song without sounding robotic
+        if (enableTune && !v.tuneEnabled) v = v.copy(tuneEnabled = true, tuneStrength = 0.5f, tuneSpeedMs = 90f)
+        vocal = v
+    }
+
+    fun setFollowSongKey(on: Boolean) {
+        followSongKey = on
+        prefs.edit().putBoolean("followSongKey", on).apply()
+        val k = songKey
+        if (on && k != null) applySongKeyToVocal(k, enableTune = false)
+        else if (!on) vocal = vocal.copy(tuneRefCents = 0f)
+    }
+
+    /** Measures how close the recorded singing is to the song's key and to the notes playing in the music. */
+    fun analyzePitch() {
+        val t = take ?: run { message = "Rekam atau impor suara dulu"; return }
+        val v = vocal
+        val k = if (musicName != null) songKey else null
+        val shift = latencyFrames + (mix.offsetMs / 1000f * SAMPLE_RATE).toLong()
+        runBusy("Mengecek nada…") { progress ->
+            val r = PitchAnalyzer.analyze(t, SAMPLE_RATE, v.tuneKey, v.tuneScale, v.tuneRefCents, k, shift, progress)
+            withContext(Dispatchers.Main) {
+                pitchReport = r
+                if (r == null) message = "Nada belum terbaca, coba rekaman yang lebih panjang"
             }
         }
     }
@@ -157,7 +219,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         stopPreview()
         musicFile.delete()
         prefs.edit().remove("musicName").apply()
-        musicName = null; musicFrames = 0; musicPeaks = FloatArray(0)
+        musicName = null; musicFrames = 0; musicPeaks = FloatArray(0); songKey = null
+        vocal = vocal.copy(tuneRefCents = 0f)
         rebuildPlayer()
     }
 
@@ -227,6 +290,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun setTake(v: FloatArray, latency: Long, ok: Boolean) {
         take = v
+        pitchReport = null
         takePeaks = Peaks.ofMono(v)
         latencyFrames = latency
         latencyMeasured = ok
@@ -244,7 +308,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun applyPreset(p: Preset) {
-        vocal = p.vocal
+        val k = songKey
+        vocal = if (followSongKey && k != null) p.vocal.copy(tuneKey = k.tonic, tuneScale = k.scale, tuneRefCents = k.tuningCents) else p.vocal
         mix = p.mix.copy(offsetMs = mix.offsetMs, voiceDb = mix.voiceDb, musicDb = mix.musicDb)
         presetName = p.name
         player?.let { engineFor(it)?.params = mix }
@@ -362,6 +427,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
+        private fun prefsFollow(app: Application) =
+            app.getSharedPreferences("session", Context.MODE_PRIVATE).getBoolean("followSongKey", true)
+
+        fun tuningText(k: SongKey): String =
+            if (kotlin.math.abs(k.tuningCents) < 5f) "" else " (stem %+d sen dari A=440)".format(k.tuningCents.toInt())
+
         fun formatTime(ms: Long): String {
             val s = (ms / 1000).coerceAtLeast(0)
             return "%d:%02d".format(s / 60, s % 60)

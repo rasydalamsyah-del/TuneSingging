@@ -141,6 +141,7 @@ object PitchCorrector {
     fun process(
         x: FloatArray, sr: Int, key: Int, scale: ScaleType,
         strength: Double, retuneMs: Double, transposeSemis: Double = 0.0,
+        refCents: Double = 0.0,
         progress: (Float) -> Unit = {}
     ): FloatArray {
         if (strength <= 0.001 && abs(transposeSemis) < 0.01) return x.copyOf()
@@ -154,7 +155,8 @@ object PitchCorrector {
         for (i in f0.indices) {
             val hz = f0[i].toDouble()
             val target = if (hz > 0) {
-                val m = MusicScale.hzToMidi(hz)
+                // work relative to the song's own tuning so notes land where the music is
+                val m = MusicScale.hzToMidi(hz) - refCents / 100.0
                 val goal = MusicScale.nearestInScale(m, key, scale)
                 (goal - m) * strength + transposeSemis
             } else transposeSemis
