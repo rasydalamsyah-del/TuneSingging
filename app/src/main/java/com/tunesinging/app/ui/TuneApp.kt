@@ -245,7 +245,7 @@ private fun StudioScreen(vm: MainViewModel) {
         SectionCard("Dengarkan") {
             val total = vm.totalFrames.coerceAtLeast(1)
             val frac = (vm.playPos.toFloat() / total).coerceIn(0f, 1f)
-            Waveform(vm.takePeaks, progress = frac)
+            Waveform(vm.takePeaks)
             Slider(value = frac, onValueChange = { vm.seek(it) })
             Row(verticalAlignment = Alignment.CenterVertically) {
                 FilledIconButton(onClick = { vm.togglePlay() }, enabled = !busy) {
