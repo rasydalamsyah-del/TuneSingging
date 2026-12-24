@@ -10,6 +10,7 @@ import androidx.test.rule.GrantPermissionRule
 import com.tunesinging.app.audio.AiKaraoke
 import com.tunesinging.app.audio.AudioDecoder
 import com.tunesinging.app.audio.ExportFormat
+import com.tunesinging.app.audio.LyricsClient
 import com.tunesinging.app.audio.Exporter
 import com.tunesinging.app.audio.MixPlayer
 import com.tunesinging.app.audio.PcmFileSource
@@ -113,6 +114,27 @@ class DeviceAudioTest {
             src.read(SAMPLE_RATE * 2L, buf, SAMPLE_RATE)
             assertTrue(buf.all { it.isFinite() })
         }
+    }
+
+    @Test fun lyricsJsonParsing() {
+        val json = """[{"id":1,"trackName":"Lagu Contoh","artistName":"Penyanyi","albumName":null,"duration":201.5,
+            "instrumental":false,"plainLyrics":"Satu\nDua","syncedLyrics":"[00:01.00]Satu\n[00:03.50]Dua"}]"""
+        val hits = LyricsClient.parse(json)
+        assertEquals(1, hits.size)
+        assertTrue(hits[0].hasSynced)
+        val l = hits[0].toLyrics()!!
+        assertTrue(l.synced)
+        assertEquals(listOf(1000L, 3500L), l.lines.map { it.timeMs })
+        assertEquals(201, hits[0].durationSec)
+    }
+
+    @Test fun lyricsSearchOnLrclib() {
+        // live request to lrclib.net; only counts are logged, no lyric text is printed or stored
+        val hits = LyricsClient.search("Yang Lain Boleh Hilang Asal Kau Jangan", "Mitty Zasia")
+        val synced = hits.count { it.hasSynced }
+        val first = hits.firstOrNull()?.toLyrics()
+        Log.i("TuneSingingTest", "LRCLIB: ${hits.size} results, $synced synced, first has ${first?.lines?.size ?: 0} lines (synced=${first?.synced})")
+        if (hits.isNotEmpty()) assertTrue(first != null && first.lines.isNotEmpty())
     }
 
     @Test fun encodeM4aAndDecodeBack() {

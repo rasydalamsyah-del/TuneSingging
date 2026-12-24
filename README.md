@@ -19,6 +19,7 @@ Aplikasi Android untuk merekam suara, menghaluskannya supaya enak didengar, lalu
 - **Karaoke AI**: pemisah vokal Spleeter 2-stems (Deezer, MIT) di ONNX Runtime, model 39 MB diunduh sekali dari rilis repo ini. Diukur terhadap karaoke asli lagu "Yang Lain Boleh Hilang Asal Kau Jangan": SDR 11,2 dB (trik tengah-samping -0,4 dB, versi spektral 5,9 dB).
 - **Karaoke siap pakai**: file karaoke/instrumental dipakai apa adanya tanpa penghapus vokal.
 - **Bandingkan penyanyi asli**: nada per nada terhadap vokal asli hasil AI (oktaf diabaikan).
+- **Lirik berjalan**: cari lirik lewat LRCLIB (lrclib.net) dari judul dan penyanyi, tampil besar di layar rekam, baris yang sedang dinyanyikan menyala dan bergulir mengikuti musik. Bisa juga tempel lirik atau buka file .lrc, dan geser waktunya. Lirik diambil saat dipakai, tidak disimpan di aplikasi.
 - **Ekspor** WAV atau M4A (AAC 192 kbps lewat `MediaCodec` + `MediaMuxer`) ke `Music/TuneSinging`, dan bagikan ke aplikasi lain.
 
 Semua pemrosesan suara ditulis sendiri di Kotlin (`app/src/main/java/com/tunesinging/app/dsp`) dan diuji dengan unit test (`app/src/test`).

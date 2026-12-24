@@ -14,6 +14,8 @@ import com.tunesinging.app.audio.AiKaraoke
 import com.tunesinging.app.audio.AudioDecoder
 import com.tunesinging.app.audio.AudioFocus
 import com.tunesinging.app.audio.ExportFormat
+import com.tunesinging.app.audio.LyricsClient
+import com.tunesinging.app.audio.LyricsHit
 import com.tunesinging.app.audio.Exporter
 import com.tunesinging.app.audio.MixPlayer
 import com.tunesinging.app.audio.PcmFileSource
@@ -21,6 +23,8 @@ import com.tunesinging.app.audio.Peaks
 import com.tunesinging.app.audio.RecordingSession
 import com.tunesinging.app.audio.SAMPLE_RATE
 import com.tunesinging.app.dsp.KeyDetector
+import com.tunesinging.app.dsp.Lrc
+import com.tunesinging.app.dsp.Lyrics
 import com.tunesinging.app.dsp.MelodyCompare
 import com.tunesinging.app.dsp.MelodyReport
 import com.tunesinging.app.dsp.MixEngine
@@ -71,6 +75,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var useAiKaraoke by mutableStateOf(false); private set
     var aiKaraokeReady by mutableStateOf(false); private set
     var melodyReport by mutableStateOf<MelodyReport?>(null); private set
+
+    // ---- lyrics (fetched when needed, kept in memory only)
+    var lyrics by mutableStateOf<Lyrics?>(null); private set
+    var lyricsTitle by mutableStateOf<String?>(null); private set
+    var lyricsOffsetMs by mutableLongStateOf(0L); private set
+    var lyricsHits by mutableStateOf<List<LyricsHit>>(emptyList()); private set
+    var lyricsSearching by mutableStateOf(false); private set
+    var lyricsSearchError by mutableStateOf<String?>(null); private set
+    /** Music time used to highlight the current lyric line. */
+    var lyricsClockMs by mutableLongStateOf(0L); private set
 
     // ---- busy / messages
     var busyText by mutableStateOf<String?>(null); private set
@@ -335,6 +349,60 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ================= Lyrics =================
+    fun guessLyricsQuery(): Pair<String, String> = musicName?.let { Lrc.guessTitleArtist(it) } ?: ("" to "")
+
+    fun searchLyrics(title: String, artist: String) {
+        if (title.isBlank()) { lyricsSearchError = "Isi judul lagu dulu"; return }
+        lyricsSearching = true; lyricsSearchError = null; lyricsHits = emptyList()
+        viewModelScope.launch {
+            try {
+                val hits = withContext(Dispatchers.IO) { LyricsClient.search(title, artist) }
+                    .filter { !it.instrumental && (it.hasSynced || !it.plain.isNullOrBlank()) }
+                lyricsHits = hits
+                if (hits.isEmpty()) lyricsSearchError = "Lirik tidak ketemu. Coba judul lain, tempel lirik sendiri, atau buka file .lrc."
+            } catch (e: Exception) {
+                lyricsSearchError = e.message ?: "Gagal mencari lirik"
+            } finally { lyricsSearching = false }
+        }
+    }
+
+    fun pickLyrics(hit: LyricsHit) {
+        val l = hit.toLyrics() ?: return
+        lyrics = l; lyricsTitle = "${hit.track} - ${hit.artist}"; lyricsOffsetMs = 0
+        lyricsHits = emptyList()
+        message = if (l.synced) "Lirik bertanda waktu dipasang" else "Lirik dipasang (tanpa tanda waktu, tidak bergulir otomatis)"
+    }
+
+    fun pasteLyrics(text: String) {
+        if (text.isBlank()) return
+        val l = Lrc.parse(text, "Tempelan")
+        lyrics = l; lyricsTitle = "Lirik tempelan"; lyricsOffsetMs = 0
+        message = if (l.synced) "Lirik bertanda waktu dipasang" else "Lirik dipasang tanpa tanda waktu"
+    }
+
+    fun openLrc(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val text = withContext(Dispatchers.IO) {
+                    ctx.contentResolver.openInputStream(uri)?.use { inp ->
+                        val bytes = inp.readBytes()
+                        if (bytes.size > 512 * 1024) throw IllegalArgumentException("File lirik terlalu besar")
+                        String(bytes, Charsets.UTF_8)
+                    } ?: ""
+                }
+                val l = Lrc.parse(text, "File")
+                if (l.lines.isEmpty()) { message = "File itu tidak berisi lirik"; return@launch }
+                lyrics = l; lyricsTitle = AudioDecoder.displayName(ctx, uri); lyricsOffsetMs = 0
+                message = if (l.synced) "Lirik dari file dipasang" else "File tidak punya tanda waktu, lirik ditampilkan tanpa bergulir"
+            } catch (e: Exception) { message = e.message ?: "Gagal membuka file lirik" }
+        }
+    }
+
+    fun nudgeLyrics(deltaMs: Long) { lyricsOffsetMs = (lyricsOffsetMs + deltaMs).coerceIn(-10_000, 10_000) }
+
+    fun clearLyrics() { lyrics = null; lyricsTitle = null; lyricsOffsetMs = 0 }
+
     // ================= Recording =================
     fun startRecording() {
         if (recording || busyText != null) return
@@ -357,6 +425,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             while (isActive && recording) {
                 recLevel = s.level.value
                 recElapsedMs = s.elapsedMs.value
+                lyricsClockMs = s.musicPositionMs.value
                 if (s.autoStopped.value) { stopRecording(); message = "Batas 15 menit tercapai, rekaman dihentikan" }
                 delay(50)
             }
@@ -453,7 +522,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         player = p
         playerJob = viewModelScope.launch {
             launch { p.playing.collect { playing = it; if (it) focus.acquire() else if (!recording) focus.release() } }
-            launch { p.position.collect { playPos = it } }
+            launch { p.position.collect { playPos = it; if (!recording) lyricsClockMs = it * 1000 / SAMPLE_RATE } }
         }
     }
 

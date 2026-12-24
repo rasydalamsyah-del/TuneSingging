@@ -140,7 +140,7 @@ private fun RecordScreen(vm: MainViewModel, goStudio: () -> Unit) {
     }
     val busy = vm.busyText != null
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
-        SectionCard("Musik pengiring") {
+        if (!vm.recording) SectionCard("Musik pengiring") {
             Text(vm.musicName?.let { "$it • ${formatTime(vm.musicFrames * 1000 / SAMPLE_RATE)}" } ?: "Belum ada musik. Pilih lagu instrumental/karaoke (MP3, M4A, WAV, OGG, FLAC).",
                 style = MaterialTheme.typography.bodyMedium)
             if (vm.musicName != null) {
@@ -188,6 +188,8 @@ private fun RecordScreen(vm: MainViewModel, goStudio: () -> Unit) {
                 }
             }
         }
+
+        LyricsCard(vm, height = if (vm.recording) 340.dp else 220.dp, showTools = !vm.recording)
 
         SectionCard("Rekam suara") {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -289,6 +291,8 @@ private fun StudioScreen(vm: MainViewModel) {
                     color = if (vm.processedStale) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary)
             }
         }
+
+        if (vm.lyrics != null) LyricsCard(vm, height = 150.dp, showTools = false)
 
         // ---- Presets
         Text("Preset", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))

@@ -45,6 +45,9 @@ class RecordingSession(
     val level: StateFlow<Float> = _level
     private val _elapsedMs = MutableStateFlow(0L)
     val elapsedMs: StateFlow<Long> = _elapsedMs
+    private val _musicPosMs = MutableStateFlow(0L)
+    /** Position of the music the singer is hearing right now (for the lyrics). */
+    val musicPositionMs: StateFlow<Long> = _musicPosMs
     private val _autoStopped = MutableStateFlow(false)
     val autoStopped: StateFlow<Boolean> = _autoStopped
 
@@ -173,6 +176,8 @@ class RecordingSession(
                 // the first block written before play() was silence, so music frame 0 is played as frame `block`
                 t.write(out, 0, out.size)
                 pos += block
+                val heard = t.playbackHeadPosition.toLong() - block
+                if (heard > 0) _musicPosMs.value = heard * 1000 / SAMPLE_RATE
                 if (music != null && pos - lastTsCheck > SAMPLE_RATE / 4 && pos > SAMPLE_RATE / 2 && offsets.size < 40) {
                     lastTsCheck = pos
                     measure(t, rec, pts, rts, block)

@@ -23,6 +23,7 @@ class UiSmokeTest {
             compose.onNodeWithText("Musik pengiring").assertExists()
             compose.onNodeWithText("Rekam suara").assertExists()
             compose.onNodeWithText("Pilih musik").assertExists()
+            compose.onNodeWithText("Cari lirik").assertExists()
             compose.onNodeWithText("Studio").performClick()
             compose.onNodeWithText("Rekam atau impor suara dulu di tab Rekam.").assertExists()
             compose.onNodeWithText("Hasil").performClick()

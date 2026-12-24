@@ -220,3 +220,47 @@ class MelodyAndSeparatorTest {
         assertTrue("energy left $e", e / n < 1e-6)
     }
 }
+
+/** LRC parsing, with made-up lyrics only. */
+class LrcTest {
+    private val sample = """
+        [ti:Lagu Contoh]
+        [ar:Penyanyi Contoh]
+        [offset:+200]
+        [00:05.20]Baris pertama
+        [00:09.5]Baris kedua
+        [00:15.123][01:02.00]Reff yang diulang
+        tanpa waktu
+        [00:20]Baris keempat
+    """.trimIndent()
+
+    @Test fun parsesStampsRepeatsAndOffset() {
+        val l = Lrc.parse(sample)
+        assertTrue(l.synced)
+        assertEquals(listOf(5000L, 9300L, 14923L, 19800L, 61800L), l.lines.map { it.timeMs })
+        assertEquals("Reff yang diulang", l.lines[2].text)
+        assertEquals("Reff yang diulang", l.lines[4].text)
+    }
+
+    @Test fun findsCurrentLine() {
+        val l = Lrc.parse(sample)
+        assertEquals(-1, l.indexAt(1000))
+        assertEquals(0, l.indexAt(5000))
+        assertEquals(1, l.indexAt(12000))
+        assertEquals(3, l.indexAt(30000))
+        assertEquals(4, l.indexAt(200000))
+    }
+
+    @Test fun plainLyricsAreUnsynced() {
+        val l = Lrc.parse("Satu\n\nDua\nTiga")
+        assertEquals(false, l.synced)
+        assertEquals(3, l.lines.size)
+        assertEquals(-1, l.indexAt(5000))
+    }
+
+    @Test fun guessesTitleAndArtistFromFileName() {
+        assertEquals("Judul Lagu" to "Penyanyi", Lrc.guessTitleArtist("Penyanyi - Judul Lagu (Lirik Lagu).mp3"))
+        assertEquals("Judul Lagu" to "Penyanyi", Lrc.guessTitleArtist("Penyanyi_-_Judul_Lagu_Karaoke.mp3".replace("_-_", " - ")))
+        assertEquals("Lagu Saja" to "", Lrc.guessTitleArtist("Lagu Saja.m4a"))
+    }
+}
