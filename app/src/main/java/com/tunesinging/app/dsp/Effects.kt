@@ -100,18 +100,22 @@ class Echo(private val sr: Int) {
 }
 
 /**
- * Removes centre-panned lead vocals from a stereo song (karaoke trick) while
- * keeping the bass and kick, which usually also sit in the centre.
+ * Removes centre-panned lead vocals from a stereo song (karaoke trick). Only the
+ * vocal range (about 140 Hz - 8 kHz) of the centre is cancelled, so the bass,
+ * kick and the cymbals, which usually also sit in the centre, stay in the mix.
  */
 class VocalRemover(sr: Int) {
     private val lp1 = Biquad().lowPass(sr, 140.0)
     private val lp2 = Biquad().lowPass(sr, 140.0)
-    fun clear() { lp1.reset(); lp2.reset() }
+    private val hp1 = Biquad().highPass(sr, 8000.0)
+    private val hp2 = Biquad().highPass(sr, 8000.0)
+    fun clear() { lp1.reset(); lp2.reset(); hp1.reset(); hp2.reset() }
     fun process(l: Float, r: Float, amount: Float, out: FloatArray) {
         val mid = (l + r) * 0.5f
         val side = (l - r) * 0.5f
         val low = lp2.process(lp1.process(mid))
-        val keptMid = low + (mid - low) * (1f - amount)
+        val high = hp2.process(hp1.process(mid))
+        val keptMid = low + high + (mid - low - high) * (1f - amount)
         out[0] = keptMid + side
         out[1] = keptMid - side
     }

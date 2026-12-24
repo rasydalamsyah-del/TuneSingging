@@ -63,7 +63,7 @@ object KeyDetector {
             fft.transform(re, im)
             var maxMag = 0.0
             for (k in kMin..kMax) { mag[k] = sqrt(re[k] * re[k] + im[k] * im[k]); if (mag[k] > maxMag) maxMag = mag[k] }
-            val list = ArrayList<Double>()
+            val pHz = ArrayList<Double>(); val pW = ArrayList<Double>()
             if (maxMag > 1e-6) {
                 for (k in kMin + 1 until kMax) {
                     val m = mag[k]
@@ -71,16 +71,28 @@ object KeyDetector {
                         val a = ln(mag[k - 1] + 1e-12); val b = ln(m + 1e-12); val c = ln(mag[k + 1] + 1e-12)
                         val d = a - 2 * b + c
                         val off = if (abs(d) > 1e-12) (0.5 * (a - c) / d).coerceIn(-0.5, 0.5) else 0.0
-                        val hz = (k + off) * sr / N
-                        val midi = MusicScale.hzToMidi(hz)
-                        val w = m / maxMag
-                        list.add(midi); list.add(w)
-                        val frac = midi - midi.roundToInt()
-                        tx += w * cos(2 * PI * frac); ty += w * sin(2 * PI * frac)
+                        pHz.add((k + off) * sr / N); pW.add(m / maxMag)
                     }
                 }
             }
-            peaksPerFrame.add(list.toDoubleArray())
+            // Overtones (2x, 3x, 4x, 5x, 6x of a lower note) would push the chroma towards the fifth
+            // and third above the real notes, so they are discounted.
+            val w = pW.toDoubleArray()
+            for (i in pHz.indices) for (j in 0 until i) {
+                val ratio = pHz[i] / pHz[j]
+                val h = ratio.roundToInt()
+                if (h in 2..6 && abs(1200 * ln(ratio / h) / ln(2.0)) < 30 && pW[j] >= pW[i] * 0.3) { w[i] *= 0.25; break }
+            }
+            val list = DoubleArray(pHz.size * 2)
+            for (i in pHz.indices) {
+                val midi = MusicScale.hzToMidi(pHz[i])
+                // the bass line says most about the key's tonic
+                val bass = if (pHz[i] < 260.0) 1.6 else 1.0
+                list[2 * i] = midi; list[2 * i + 1] = w[i] * bass
+                val frac = midi - midi.roundToInt()
+                tx += pW[i] * cos(2 * PI * frac); ty += pW[i] * sin(2 * PI * frac)
+            }
+            peaksPerFrame.add(list)
             if (f % 50 == 0) progress(0.8f * f / frames)
         }
         val tuning = if (tx == 0.0 && ty == 0.0) 0.0 else atan2(ty, tx) / (2 * PI) // in semitones, -0.5..0.5

@@ -206,6 +206,20 @@ class DspTest {
         assertTrue(db(sqrt(centre / side)) < -30)
     }
 
+    @Test fun vocalRemoverKeepsCentredBassAndCymbals() {
+        for ((hz, label) in listOf(60.0 to "bass", 12000.0 to "cymbal")) {
+            val vr = VocalRemover(sr)
+            val out = FloatArray(2)
+            var e = 0.0; var ein = 0.0
+            for (i in 0 until sr) {
+                val c = (0.5 * sin(2 * PI * hz * i / sr)).toFloat()
+                vr.process(c, c, 1f, out)
+                if (i > sr / 2) { e += out[0] * out[0].toDouble(); ein += c * c.toDouble() }
+            }
+            assertTrue("$label lost ${db(sqrt(e / ein))} dB", db(sqrt(e / ein)) > -3)
+        }
+    }
+
     @Test fun fullVocalChainEveryPresetIsSafe() {
         val rnd = Random(11)
         val x = FloatArray(sr * 3) {
