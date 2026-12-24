@@ -1,0 +1,67 @@
+name: Fetch AI vocal separation model
+
+# Mirrors the Spleeter 2-stems model (Deezer, MIT licence) in ONNX form, as
+# converted by the sherpa-onnx project (Apache-2.0), into this repository's own
+# release so the app can download it from here.
+on:
+  workflow_dispatch:
+  push:
+    paths: [ '.github/workflows/fetch-ai-model.yml' ]
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: List available separation models
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view source-separation-models -R k2-fsa/sherpa-onnx --json assets --jq '.assets[] | "\(.name) \(.size)"' | tee assets.txt
+      - name: Download Spleeter 2-stems
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NAME=$(grep -i 'spleeter-2stems' assets.txt | awk '{print $1}' | grep -i 'fp16' | head -1)
+          [ -z "$NAME" ] && NAME=$(grep -i 'spleeter-2stems' assets.txt | awk '{print $1}' | head -1)
+          echo "Chosen: $NAME"
+          gh release download source-separation-models -R k2-fsa/sherpa-onnx -p "$NAME"
+          mkdir model && tar -xf "$NAME" -C model
+          find model -type f -exec ls -l {} \;
+      - name: Inspect ONNX inputs/outputs
+        run: |
+          pip install --quiet onnx onnxruntime
+          python - <<'PY'
+          import onnx, glob
+          for p in sorted(glob.glob('model/**/*.onnx', recursive=True)):
+              m = onnx.load(p)
+              print(p)
+              for i in m.graph.input: print('  in ', i.name, [d.dim_value or d.dim_param for d in i.type.tensor_type.shape.dim], i.type.tensor_type.elem_type)
+              for o in m.graph.output: print('  out', o.name, [d.dim_value or d.dim_param for d in o.type.tensor_type.shape.dim], o.type.tensor_type.elem_type)
+              print('  meta', {x.key: x.value for x in m.metadata_props})
+          PY
+      - name: Publish to this repo
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p pub
+          find model -name '*.onnx' -exec cp {} pub/ \;
+          cat > pub/MODEL-LICENSE.txt <<'TXT'
+          Spleeter 2-stems pretrained model, Copyright (c) 2019-present Deezer SA, MIT License.
+          https://github.com/deezer/spleeter
+          ONNX conversion by the sherpa-onnx project (k2-fsa), Apache License 2.0.
+          https://github.com/k2-fsa/sherpa-onnx
+          TXT
+          ls -l pub
+          gh release delete ai-model-spleeter-2stems --yes --cleanup-tag 2>/dev/null || true
+          gh release create ai-model-spleeter-2stems pub/* --title "AI model: Spleeter 2-stems (ONNX)" --notes "Model untuk mode AI pemisah vokal di TuneSinging. Spleeter oleh Deezer (MIT), konversi ONNX oleh sherpa-onnx (Apache-2.0)." --prerelease
+          # also keep a copy on a separate branch for offline evaluation
+          git config user.name "github-actions"; git config user.email "github-actions@users.noreply.github.com"
+          git checkout --orphan ai-models
+          git rm -rf --cached . >/dev/null
+          git add -f pub
+          git commit -qm "Spleeter 2-stems ONNX (MIT, via sherpa-onnx)"
+          git push -f origin ai-models
