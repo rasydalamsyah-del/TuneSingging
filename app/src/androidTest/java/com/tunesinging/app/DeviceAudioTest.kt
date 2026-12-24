@@ -1,0 +1,132 @@
+package com.tunesinging.app
+
+import android.Manifest
+import android.net.Uri
+import android.os.Build
+import android.util.Log
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.rule.GrantPermissionRule
+import com.tunesinging.app.audio.AudioDecoder
+import com.tunesinging.app.audio.ExportFormat
+import com.tunesinging.app.audio.Exporter
+import com.tunesinging.app.audio.MixPlayer
+import com.tunesinging.app.audio.PcmFileSource
+import com.tunesinging.app.audio.RecordingSession
+import com.tunesinging.app.audio.SAMPLE_RATE
+import com.tunesinging.app.dsp.MixEngine
+import com.tunesinging.app.dsp.MixParams
+import com.tunesinging.app.dsp.Presets
+import com.tunesinging.app.dsp.VocalChain
+import com.tunesinging.app.dsp.WavWriter
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import kotlin.math.PI
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/** Runs on a real Android (emulator) device in CI: exercises MediaCodec, AudioTrack, AudioRecord and MediaStore. */
+@RunWith(AndroidJUnit4::class)
+class DeviceAudioTest {
+    @get:Rule val mic: GrantPermissionRule = GrantPermissionRule.grant(Manifest.permission.RECORD_AUDIO)
+
+    private val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+    private val dir = File(ctx.cacheDir, "devtest").apply { mkdirs() }
+
+    private fun makeSongWav(rate: Int, seconds: Double, hz: Double): File {
+        val f = File(dir, "song_$rate.wav")
+        val n = (rate * seconds).toInt()
+        val x = FloatArray(n * 2)
+        for (i in 0 until n) {
+            val v = (0.5 * sin(2 * PI * hz * i / rate)).toFloat()
+            x[2 * i] = v; x[2 * i + 1] = v * 0.5f
+        }
+        WavWriter(f, rate, 2).use { it.write(x) }
+        return f
+    }
+
+    private fun zeroCrossingsPerSecond(src: PcmFileSource, fromFrame: Long): Int {
+        val buf = FloatArray(SAMPLE_RATE * 2)
+        src.read(fromFrame, buf, SAMPLE_RATE)
+        var zc = 0
+        for (i in 1 until SAMPLE_RATE) if ((buf[2 * (i - 1)] < 0) != (buf[2 * i] < 0)) zc++
+        return zc
+    }
+
+    @Test fun decodeWavWithResampling() {
+        val wav = makeSongWav(44100, 3.0, 440.0)
+        val out = File(dir, "dec.pcm")
+        val r = AudioDecoder.decodeToStereoPcm(ctx, Uri.fromFile(wav), out)
+        assertEquals(3.0 * SAMPLE_RATE, r.frames.toDouble(), SAMPLE_RATE * 0.05)
+        PcmFileSource(out).use { assertEquals(880.0, zeroCrossingsPerSecond(it, SAMPLE_RATE / 2L).toDouble(), 4.0) }
+    }
+
+    @Test fun encodeM4aAndDecodeBack() {
+        val wav = makeSongWav(SAMPLE_RATE, 4.0, 330.0)
+        val m4a = File(dir, "enc.m4a")
+        Exporter.encodeM4a(wav, m4a) {}
+        assertTrue("m4a too small: ${m4a.length()}", m4a.length() > 20_000)
+        val pcm = File(dir, "enc_back.pcm")
+        val r = AudioDecoder.decodeToStereoPcm(ctx, Uri.fromFile(m4a), pcm)
+        assertEquals(4.0 * SAMPLE_RATE, r.frames.toDouble(), SAMPLE_RATE * 0.1)
+        PcmFileSource(pcm).use { assertEquals(660.0, zeroCrossingsPerSecond(it, SAMPLE_RATE.toLong()).toDouble(), 6.0) }
+    }
+
+    @Test fun fullChainSpeedOnDevice() {
+        val x = FloatArray(SAMPLE_RATE * 20) { (0.3 * sin(2 * PI * 233.0 * it / SAMPLE_RATE)).toFloat() }
+        val p = Presets.all.first { it.name == "Pop Modern" }.vocal
+        val t0 = System.nanoTime()
+        val y = VocalChain.process(x, SAMPLE_RATE, p)
+        val sec = (System.nanoTime() - t0) / 1e9
+        Log.i("TuneSingingTest", "20 s of vocal processed in $sec s")
+        assertEquals(x.size, y.size)
+        assertTrue("processing too slow: $sec s", sec < 60)
+    }
+
+    @Test fun recordWithBackingMusicAndMonitor() {
+        val song = makeSongWav(SAMPLE_RATE, 5.0, 220.0)
+        val pcm = File(dir, "rec_music.pcm")
+        AudioDecoder.decodeToStereoPcm(ctx, Uri.fromFile(song), pcm)
+        val s = RecordingSession(ctx, pcm, { MixParams(vocalRemoval = 0.5f) }, monitor = true, monitorLevel = { 0.8f }, rawMic = true)
+        s.start()
+        Thread.sleep(2500)
+        val take = s.stop()
+        assertNotNull("no take recorded", take)
+        val secs = take!!.voice.size.toDouble() / SAMPLE_RATE
+        Log.i("TuneSingingTest", "recorded $secs s, latency ${take.latencyFrames} frames measured=${take.latencyMeasured}")
+        assertTrue("recorded length $secs", secs in 1.5..4.0)
+        assertTrue(take.latencyFrames in 0..SAMPLE_RATE * 2L)
+    }
+
+    @Test fun previewPlayerAdvances() {
+        val voice = FloatArray(SAMPLE_RATE * 3) { (0.3 * sin(2 * PI * 200.0 * it / SAMPLE_RATE)).toFloat() }
+        val engine = MixEngine(SAMPLE_RATE, voice, null, 0).apply { params = MixParams(reverbMix = 0.3f, doubler = 0.5f) }
+        val p = MixPlayer(engine)
+        p.play()
+        Thread.sleep(1500)
+        val pos = p.position.value
+        p.release()
+        Log.i("TuneSingingTest", "player position after 1.5 s: $pos")
+        assertTrue("player did not advance: $pos", pos > SAMPLE_RATE / 2)
+    }
+
+    @Test fun exportAndPublishToMusicFolder() {
+        val voice = FloatArray(SAMPLE_RATE * 2) { (0.3 * sin(2 * PI * 300.0 * it / SAMPLE_RATE)).toFloat() }
+        val engine = MixEngine(SAMPLE_RATE, voice, null, 0)
+        val wav = File(dir, "TuneSinging_devtest.wav")
+        Exporter.renderWav(engine, wav) {}
+        assertEquals(44L + engine.totalFrames * 4, wav.length())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val uri = Exporter.publish(ctx, wav, ExportFormat.WAV)
+            assertNotNull("MediaStore insert failed", uri)
+            ctx.contentResolver.delete(uri!!, null, null)
+        }
+        val rms = sqrt(voice.sumOf { it * it.toDouble() } / voice.size)
+        assertTrue(rms > 0.1)
+    }
+}
