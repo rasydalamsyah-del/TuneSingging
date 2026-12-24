@@ -16,6 +16,9 @@ Aplikasi Android untuk merekam suara, menghaluskannya supaya enak didengar, lalu
 - **Preset**: Suara Rudi (dibuat dari analisis rekaman Rudi: potong 100 Hz, jernih 3-5 kHz, gate -35 dB, C mayor), Natural, Halus & Lembut, Studio Bersih, Pop Modern, Aula Konser, Auto-Tune Kuat, Karaoke, Radio, Suara Tebal.
 - **Ikuti lagu asli**: kunci (Krumhansl-Schmuckler pada chromagram) dan stem lagu (selisih dari A=440) dideteksi otomatis saat musik diimpor, lalu dipakai Auto-Tune dengan kekuatan sedang supaya tetap natural.
 - **Cek nada**: wilayah nada, persen nada yang tepat, rata-rata meleset (sen), dan seberapa sering nadamu cocok dengan nada yang sedang berbunyi di lagu.
+- **Karaoke AI**: pemisah vokal Spleeter 2-stems (Deezer, MIT) di ONNX Runtime, model 39 MB diunduh sekali dari rilis repo ini. Diukur terhadap karaoke asli lagu "Yang Lain Boleh Hilang Asal Kau Jangan": SDR 11,2 dB (trik tengah-samping -0,4 dB, versi spektral 5,9 dB).
+- **Karaoke siap pakai**: file karaoke/instrumental dipakai apa adanya tanpa penghapus vokal.
+- **Bandingkan penyanyi asli**: nada per nada terhadap vokal asli hasil AI (oktaf diabaikan).
 - **Ekspor** WAV atau M4A (AAC 192 kbps lewat `MediaCodec` + `MediaMuxer`) ke `Music/TuneSinging`, dan bagikan ke aplikasi lain.
 
 Semua pemrosesan suara ditulis sendiri di Kotlin (`app/src/main/java/com/tunesinging/app/dsp`) dan diuji dengan unit test (`app/src/test`).
@@ -25,6 +28,6 @@ Referensi algoritma: RBJ Audio EQ Cookbook, YIN (de Cheveigné & Kawahara 2002),
 
 Setiap push ke `main` menjalankan GitHub Actions: unit test, lint, build APK release, lalu APK diunggah sebagai artifact dan GitHub Release.
 
-Opsional: untuk tanda tangan rilis pribadi, isi secrets `SIGNING_KEYSTORE_BASE64`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`. Tanpa itu APK ditandatangani dengan kunci debug yang disimpan di cache Actions.
+Opsional: untuk tanda tangan rilis pribadi, isi secrets `SIGNING_KEYSTORE_BASE64`, `SIGNING_STORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`. Tanpa itu APK ditandatangani dengan satu kunci yang dibuat sekali dan disimpan di cache Actions (tetap sama selama ada build minimal seminggu sekali).
 
 Lokal: `./gradlew testDebugUnitTest assembleRelease` (butuh JDK 17 dan Android SDK 35).

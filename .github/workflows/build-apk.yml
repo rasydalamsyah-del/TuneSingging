@@ -38,23 +38,47 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      # Keeps the same signing key between builds so new APKs install as updates.
-      - name: Restore signing key cache
+      # One stable signing key for every build, so a new APK installs as an update over the old one.
+      # With repository secrets SIGNING_* set, that private key is used; otherwise a key generated
+      # once on the runner is kept in the Actions cache.
+      - name: Restore signing key
         uses: actions/cache@v4
         with:
-          path: ~/.android/debug.keystore
-          key: tunesinging-debug-keystore-v1
+          path: ~/.tunesinging-signing
+          key: tunesinging-signing-key-v1
 
-      - name: Use private release key (optional)
+      - name: Prepare signing key
         env:
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SECRET_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           if [ -n "$SIGNING_KEYSTORE_BASE64" ]; then
             echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
-            echo "SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
-            echo "Release keystore found"
+            {
+              echo "SIGNING_KEYSTORE_PATH=$RUNNER_TEMP/release.jks"
+              echo "SIGNING_STORE_PASSWORD=$SECRET_STORE_PASSWORD"
+              echo "SIGNING_KEY_ALIAS=$SECRET_KEY_ALIAS"
+              echo "SIGNING_KEY_PASSWORD=$SECRET_KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+            echo "Using the private release key from secrets"
           else
-            echo "No release keystore secret, signing with the cached debug key"
+            KS="$HOME/.tunesinging-signing/ci.jks"
+            if [ ! -f "$KS" ]; then
+              mkdir -p "$(dirname "$KS")"
+              keytool -genkeypair -keystore "$KS" -storepass tunesinging -keypass tunesinging \
+                -alias tunesinging -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=TuneSinging"
+              echo "Generated a new signing key"
+            else
+              echo "Reusing the cached signing key"
+            fi
+            {
+              echo "SIGNING_KEYSTORE_PATH=$KS"
+              echo "SIGNING_STORE_PASSWORD=tunesinging"
+              echo "SIGNING_KEY_ALIAS=tunesinging"
+              echo "SIGNING_KEY_PASSWORD=tunesinging"
+            } >> "$GITHUB_ENV"
           fi
 
       - name: Unit tests (DSP engine)
@@ -76,10 +100,6 @@ jobs:
         run: cat app/build/reports/lint-results.txt || true
 
       - name: Build release APK
-        env:
-          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
-          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
-          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: ./gradlew --no-daemon assembleRelease
 
       - name: Inspect APK
@@ -88,7 +108,7 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk "dist/TuneSinging-v1.0.${{ github.run_number }}.apk"
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$BT/aapt2" dump badging dist/*.apk | grep -E "package:|sdkVersion|targetSdkVersion|uses-permission|application-label|launchable"
-          "$BT/apksigner" verify --print-certs dist/*.apk | head -5
+          "$BT/apksigner" verify --print-certs dist/*.apk | grep -E "DN|SHA-256"
           ls -l dist
 
       - name: Upload reports
