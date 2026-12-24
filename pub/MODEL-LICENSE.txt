@@ -1,0 +1,4 @@
+Spleeter 2-stems pretrained model, Copyright (c) 2019-present Deezer SA, MIT License.
+https://github.com/deezer/spleeter
+ONNX conversion by the sherpa-onnx project (k2-fsa), Apache License 2.0.
+https://github.com/k2-fsa/sherpa-onnx
