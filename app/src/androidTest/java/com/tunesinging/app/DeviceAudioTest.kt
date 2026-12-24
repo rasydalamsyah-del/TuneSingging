@@ -136,13 +136,13 @@ class DeviceAudioTest {
         val first = hits.firstOrNull()?.toLyrics()
         Log.i("TuneSingingTest", "LRCLIB: ${hits.size} results, $synced synced, first has ${first?.lines?.size ?: 0} lines (synced=${first?.synced})")
         if (hits.isNotEmpty()) assertTrue(first != null && first.lines.isNotEmpty())
-        val synced = hits.firstOrNull { it.hasSynced }?.toLyrics()
-        if (synced != null) {
-            val gaps = synced.lines.zipWithNext { a, b -> (b.timeMs - a.timeMs) / 100 / 10.0 }
-            val cues = synced.cueLines()
-            Log.i("TuneSingingTest", "LRCLIB synced: ${synced.lines.size} lines, gaps s=$gaps, count-in before lines $cues")
+        val timed = hits.firstOrNull { it.hasSynced }?.toLyrics()
+        if (timed != null) {
+            val gaps = timed.lines.zipWithNext { a, b -> (b.timeMs - a.timeMs) / 100L / 10.0 }
+            val cues = timed.cueLines()
+            Log.i("TuneSingingTest", "LRCLIB synced: ${timed.lines.size} lines, gaps s=$gaps, count-in before lines $cues")
             // count-ins only at section starts, never on most lines
-            assertTrue("too many count-ins: ${cues.size} of ${synced.lines.size}", cues.size <= maxOf(2, synced.lines.size / 4))
+            assertTrue("too many count-ins: ${cues.size} of ${timed.lines.size}", cues.size <= maxOf(2, timed.lines.size / 4))
         }
     }
 

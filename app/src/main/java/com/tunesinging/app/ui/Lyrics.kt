@@ -3,6 +3,10 @@ package com.tunesinging.app.ui
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -53,37 +57,50 @@ fun LyricsCard(vm: MainViewModel, height: Dp = 260.dp, showTools: Boolean = true
             val idx = l.indexAt(t)
             val cue = if (vm.cueEnabled) l.cueAt(t) else null
             val running = vm.recording || vm.musicPlaying || vm.playing
-            if (cue != null && running) {
-                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
-                    Text("${(cue.msLeft + 999) / 1000}", fontSize = 56.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.tertiary)
-                    Text("Siap-siap: ${l.lines[cue.index].text}", textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
-                }
-            } else if (idx < 0 && l.synced && l.lines.isNotEmpty() && running) {
-                val left = (l.lines[0].timeMs - t).coerceAtLeast(0)
-                Text("Lirik mulai dalam ${MainViewModel.formatTime(left + 999)}", modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
-                    style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.secondary)
-            }
             val state = rememberLazyListState()
             LaunchedEffect(idx) { if (idx >= 0) state.animateScrollToItem((idx - 1).coerceAtLeast(0)) }
-            LazyColumn(state = state, modifier = Modifier.fillMaxWidth().heightIn(max = height)) {
-                itemsIndexed(l.lines) { i, line ->
-                    val current = i == idx
-                    Text(
-                        line.text.ifBlank { "♪" },
-                        modifier = Modifier.fillMaxWidth()
-                            .clickable(enabled = l.synced && running) { vm.syncLineNow(i) }
-                            .padding(vertical = 4.dp),
-                        textAlign = TextAlign.Center,
-                        fontSize = if (current) 24.sp else 19.sp,
-                        lineHeight = if (current) 30.sp else 25.sp,
-                        fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,
-                        color = when {
-                            !l.synced -> MaterialTheme.colorScheme.onSurface
-                            current -> MaterialTheme.colorScheme.primary
-                            i < idx -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                            else -> MaterialTheme.colorScheme.onSurface
+            // the count-in floats over the list, so the lyrics never jump
+            Box(Modifier.fillMaxWidth()) {
+                LazyColumn(state = state, modifier = Modifier.fillMaxWidth().heightIn(max = height)) {
+                    itemsIndexed(l.lines) { i, line ->
+                        val current = i == idx
+                        Text(
+                            line.text.ifBlank { "♪" },
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable(enabled = l.synced && running) { vm.syncLineNow(i) }
+                                .padding(vertical = 4.dp),
+                            textAlign = TextAlign.Center,
+                            fontSize = if (current) 24.sp else 19.sp,
+                            lineHeight = if (current) 30.sp else 25.sp,
+                            fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,
+                            color = when {
+                                !l.synced -> MaterialTheme.colorScheme.onSurface
+                                current -> MaterialTheme.colorScheme.primary
+                                i < idx -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                else -> MaterialTheme.colorScheme.onSurface
+                            }
+                        )
+                    }
+                }
+                val beforeStart = idx < 0 && l.synced && l.lines.isNotEmpty() && running && cue == null
+                if ((cue != null || beforeStart) && running) {
+                    Surface(
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 4.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.95f),
+                        shadowElevation = 4.dp
+                    ) {
+                        Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (cue != null) {
+                                Text("${(cue.msLeft + 999) / 1000}", fontSize = 52.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.tertiary)
+                                Text("Siap-siap: ${l.lines[cue.index].text}", textAlign = TextAlign.Center, style = MaterialTheme.typography.titleMedium)
+                            } else {
+                                val left = (l.lines[0].timeMs - t).coerceAtLeast(0)
+                                Text("Lirik mulai dalam ${MainViewModel.formatTime(left + 999)}", style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.secondary)
+                            }
                         }
-                    )
+                    }
                 }
             }
             if (l.synced) {
