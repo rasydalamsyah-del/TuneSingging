@@ -192,7 +192,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         vocal = v
     }
 
-    fun setFollowSongKey(on: Boolean) {
+    fun changeFollowSongKey(on: Boolean) {
         followSongKey = on
         prefs.edit().putBoolean("followSongKey", on).apply()
         val k = songKey

@@ -303,7 +303,7 @@ private fun StudioScreen(vm: MainViewModel) {
                         sk != null -> "Terdeteksi ${sk.name}${MainViewModel.tuningText(sk)}, keyakinan ${(sk.confidence * 100).toInt()}%"
                         else -> "Kunci lagu belum terdeteksi"
                     }
-                ) { vm.setFollowSongKey(it) }
+                ) { vm.changeFollowSongKey(it) }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Dropdown("Kunci: ${MusicScale.NOTE_NAMES[v.tuneKey]}", MusicScale.NOTE_NAMES.toList()) { i -> vm.updateVocal { it.copy(tuneKey = i) } }
