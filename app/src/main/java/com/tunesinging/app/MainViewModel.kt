@@ -1,0 +1,370 @@
+package com.tunesinging.app
+
+import android.app.Application
+import android.content.Context
+import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.tunesinging.app.audio.AudioDecoder
+import com.tunesinging.app.audio.AudioFocus
+import com.tunesinging.app.audio.ExportFormat
+import com.tunesinging.app.audio.Exporter
+import com.tunesinging.app.audio.MixPlayer
+import com.tunesinging.app.audio.PcmFileSource
+import com.tunesinging.app.audio.Peaks
+import com.tunesinging.app.audio.RecordingSession
+import com.tunesinging.app.audio.SAMPLE_RATE
+import com.tunesinging.app.dsp.MixEngine
+import com.tunesinging.app.dsp.MixParams
+import com.tunesinging.app.dsp.Preset
+import com.tunesinging.app.dsp.VocalChain
+import com.tunesinging.app.dsp.VocalParams
+import com.tunesinging.app.dsp.WavReader
+import com.tunesinging.app.dsp.WavWriter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class MainViewModel(app: Application) : AndroidViewModel(app) {
+    private val ctx: Context get() = getApplication()
+    private val sessionDir = File(app.filesDir, "session").apply { mkdirs() }
+    val exportDir = File(app.filesDir, "exports").apply { mkdirs() }
+    private val musicFile = File(sessionDir, "music.pcm")
+    private val takeFile = File(sessionDir, "take.wav")
+    private val prefs = app.getSharedPreferences("session", Context.MODE_PRIVATE)
+
+    // ---- music
+    var musicName by mutableStateOf<String?>(null); private set
+    var musicFrames by mutableLongStateOf(0L); private set
+    var musicPeaks by mutableStateOf(FloatArray(0)); private set
+
+    // ---- busy / messages
+    var busyText by mutableStateOf<String?>(null); private set
+    var busyProgress by mutableFloatStateOf(0f); private set
+    var message by mutableStateOf<String?>(null)
+
+    // ---- recording
+    var recording by mutableStateOf(false); private set
+    var recLevel by mutableFloatStateOf(0f); private set
+    var recElapsedMs by mutableLongStateOf(0L); private set
+    var monitorEnabled by mutableStateOf(false)
+    var monitorLevel by mutableFloatStateOf(0.8f)
+    var rawMic by mutableStateOf(false)
+    private var session: RecordingSession? = null
+    private var recJob: Job? = null
+
+    // ---- take
+    var take by mutableStateOf<FloatArray?>(null); private set
+    var takePeaks by mutableStateOf(FloatArray(0)); private set
+    var latencyFrames by mutableLongStateOf(0L); private set
+    var latencyMeasured by mutableStateOf(true); private set
+
+    // ---- processing
+    var vocal by mutableStateOf(VocalParams()); private set
+    var mix by mutableStateOf(MixParams()); private set
+    var presetName by mutableStateOf("Natural"); private set
+    var processed by mutableStateOf<FloatArray?>(null); private set
+    var processedFor by mutableStateOf<VocalParams?>(null); private set
+    val processedStale: Boolean get() = processed == null || processedFor != vocal
+
+    // ---- preview player
+    var player by mutableStateOf<MixPlayer?>(null); private set
+    var playing by mutableStateOf(false); private set
+    var playPos by mutableLongStateOf(0L); private set
+    private var playerJob: Job? = null
+
+    // Pause preview when another app (e.g. a call) takes the audio output.
+    // Recording is not stopped on focus loss so a notification sound can't ruin a take.
+    private val focus = AudioFocus(app) { viewModelScope.launch(Dispatchers.Main) { player?.pause() } }
+
+    // ---- results
+    var exports by mutableStateOf<List<File>>(emptyList()); private set
+
+    private fun restoreSession() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                if (musicFile.exists() && musicFile.length() > 0) {
+                    val name = prefs.getString("musicName", null)
+                    val peaks = Peaks.ofPcm(musicFile)
+                    withContext(Dispatchers.Main) {
+                        musicName = name ?: "Musik"
+                        musicFrames = musicFile.length() / 4
+                        musicPeaks = peaks
+                    }
+                }
+                if (takeFile.exists() && takeFile.length() > 44) {
+                    val wav = WavReader.read(takeFile)
+                    if (wav.sampleRate == SAMPLE_RATE && wav.channels == 1) {
+                        val lat = prefs.getLong("latency", 0L)
+                        val ok = prefs.getBoolean("latencyOk", true)
+                        withContext(Dispatchers.Main) { setTake(wav.samples, lat, ok) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun runBusy(text: String, block: suspend (progress: (Float) -> Unit) -> Unit) {
+        if (busyText != null) return
+        busyText = text
+        busyProgress = 0f
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.Default) {
+                    block { p -> viewModelScope.launch(Dispatchers.Main) { busyProgress = p } }
+                }
+            } catch (e: Throwable) {
+                message = e.message ?: e.javaClass.simpleName
+            } finally {
+                busyText = null
+            }
+        }
+    }
+
+    // ================= Music =================
+    fun importMusic(uri: Uri) {
+        stopPreview()
+        runBusy("Membaca musik…") { progress ->
+            val name = AudioDecoder.displayName(ctx, uri)
+            val tmp = File(sessionDir, "music.tmp")
+            val r = AudioDecoder.decodeToStereoPcm(ctx, uri, tmp, progress)
+            if (!tmp.renameTo(musicFile)) { tmp.copyTo(musicFile, overwrite = true); tmp.delete() }
+            val peaks = Peaks.ofPcm(musicFile)
+            prefs.edit().putString("musicName", name).apply()
+            withContext(Dispatchers.Main) {
+                musicName = name
+                musicFrames = r.frames
+                musicPeaks = peaks
+                message = "Musik siap: $name (${formatTime(r.frames * 1000 / SAMPLE_RATE)})"
+                rebuildPlayer()
+            }
+        }
+    }
+
+    fun removeMusic() {
+        stopPreview()
+        musicFile.delete()
+        prefs.edit().remove("musicName").apply()
+        musicName = null; musicFrames = 0; musicPeaks = FloatArray(0)
+        rebuildPlayer()
+    }
+
+    /** Imports an existing vocal recording instead of recording a new one. */
+    fun importVocal(uri: Uri) {
+        stopPreview()
+        runBusy("Membaca rekaman vokal…") { progress ->
+            val v = AudioDecoder.decodeToMono(ctx, uri, File(sessionDir, "vocal.tmp"), progress)
+            saveTake(v, 0, true)
+            withContext(Dispatchers.Main) {
+                setTake(v, 0, true)
+                message = "Vokal diimpor (${formatTime(v.size * 1000L / SAMPLE_RATE)})"
+            }
+        }
+    }
+
+    // ================= Recording =================
+    fun startRecording() {
+        if (recording || busyText != null) return
+        stopPreview()
+        val s = RecordingSession(
+            ctx, if (musicName != null && musicFile.exists()) musicFile else null,
+            mixParams = { mix }, monitor = monitorEnabled, monitorLevel = { monitorLevel }, rawMic = rawMic
+        )
+        try {
+            s.start()
+        } catch (e: Exception) {
+            message = e.message ?: "Tidak bisa mulai merekam"
+            return
+        }
+        session = s
+        focus.acquire()
+        recording = true
+        recElapsedMs = 0
+        recJob = viewModelScope.launch {
+            while (isActive && recording) {
+                recLevel = s.level.value
+                recElapsedMs = s.elapsedMs.value
+                if (s.autoStopped.value) { stopRecording(); message = "Batas 15 menit tercapai, rekaman dihentikan" }
+                delay(50)
+            }
+        }
+    }
+
+    fun stopRecording() {
+        val s = session ?: return
+        session = null
+        recording = false
+        recJob?.cancel()
+        recLevel = 0f
+        focus.release()
+        runBusy("Menyimpan rekaman…") { _ ->
+            val t = s.stop() ?: throw IllegalStateException("Tidak ada suara yang terekam")
+            saveTake(t.voice, t.latencyFrames, t.latencyMeasured)
+            withContext(Dispatchers.Main) {
+                setTake(t.voice, t.latencyFrames, t.latencyMeasured)
+                mix = mix.copy(offsetMs = 0f)
+                message = "Rekaman tersimpan (${formatTime(t.voice.size * 1000L / SAMPLE_RATE)}). Buka Studio untuk menghaluskan suara."
+            }
+        }
+    }
+
+    private fun saveTake(v: FloatArray, latency: Long, ok: Boolean) {
+        WavWriter(takeFile, SAMPLE_RATE, 1).use { it.write(v) }
+        prefs.edit().putLong("latency", latency).putBoolean("latencyOk", ok).apply()
+    }
+
+    private fun setTake(v: FloatArray, latency: Long, ok: Boolean) {
+        take = v
+        takePeaks = Peaks.ofMono(v)
+        latencyFrames = latency
+        latencyMeasured = ok
+        processed = null
+        processedFor = null
+        rebuildPlayer()
+    }
+
+    // ================= Processing =================
+    fun updateVocal(f: (VocalParams) -> VocalParams) { vocal = f(vocal); presetName = "Kustom" }
+
+    fun updateMix(f: (MixParams) -> MixParams) {
+        mix = f(mix)
+        player?.let { engineFor(it)?.params = mix }
+    }
+
+    fun applyPreset(p: Preset) {
+        vocal = p.vocal
+        mix = p.mix.copy(offsetMs = mix.offsetMs, voiceDb = mix.voiceDb, musicDb = mix.musicDb)
+        presetName = p.name
+        player?.let { engineFor(it)?.params = mix }
+        process()
+    }
+
+    fun process() {
+        val t = take ?: run { message = "Rekam atau impor suara dulu"; return }
+        stopPreview()
+        val params = vocal
+        runBusy("Menghaluskan suara…") { progress ->
+            val out = VocalChain.process(t, SAMPLE_RATE, params, progress)
+            withContext(Dispatchers.Main) {
+                processed = out
+                processedFor = params
+                rebuildPlayer()
+            }
+        }
+    }
+
+    // ================= Preview =================
+    private val engines = HashMap<MixPlayer, MixEngine>()
+    private fun engineFor(p: MixPlayer): MixEngine? = engines[p]
+
+    private fun newEngine(): Pair<MixEngine, PcmFileSource?> {
+        val src = if (musicName != null && musicFile.exists()) PcmFileSource(musicFile) else null
+        val voice = processed ?: take
+        val e = MixEngine(SAMPLE_RATE, voice, src, latencyFrames)
+        e.params = mix
+        return e to src
+    }
+
+    private fun rebuildPlayer() {
+        player?.let { old -> engines.remove(old); old.release() }
+        playerJob?.cancel()
+        playing = false
+        playPos = 0
+        if (take == null && musicName == null) { player = null; return }
+        val (engine, src) = newEngine()
+        val p = MixPlayer(engine) { src?.close() }
+        engines[p] = engine
+        player = p
+        playerJob = viewModelScope.launch {
+            launch { p.playing.collect { playing = it; if (it) focus.acquire() else if (!recording) focus.release() } }
+            launch { p.position.collect { playPos = it } }
+        }
+    }
+
+    fun togglePlay() {
+        val p = player ?: return
+        if (p.playing.value) p.pause() else p.play()
+    }
+
+    fun seek(fraction: Float) {
+        val p = player ?: return
+        p.seek((fraction * p.totalFrames).toLong())
+    }
+
+    val totalFrames: Long get() = player?.totalFrames ?: 0L
+
+    fun stopPreview() { player?.pause() }
+
+    // ================= Export =================
+    fun export(format: ExportFormat, publish: Boolean) {
+        if (take == null) { message = "Belum ada rekaman"; return }
+        stopPreview()
+        val needProcess = processedStale
+        val params = vocal
+        val mixNow = mix
+        runBusy("Menyiapkan lagu…") { progress ->
+            var voice = processed
+            if (needProcess || voice == null) {
+                voice = VocalChain.process(take!!, SAMPLE_RATE, params) { progress(it * 0.4f) }
+                val v = voice
+                withContext(Dispatchers.Main) { processed = v; processedFor = params; rebuildPlayer() }
+            }
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val base = "TuneSinging_$stamp"
+            val src = if (musicName != null && musicFile.exists()) PcmFileSource(musicFile) else null
+            try {
+                val engine = MixEngine(SAMPLE_RATE, voice, src, latencyFrames).apply { this.params = mixNow }
+                val wav = File(if (format == ExportFormat.WAV) exportDir else ctx.cacheDir, "$base.wav")
+                Exporter.renderWav(engine, wav) { progress(0.4f + it * (if (format == ExportFormat.WAV) 0.6f else 0.3f)) }
+                val final = if (format == ExportFormat.M4A) {
+                    val m4a = File(exportDir, "$base.m4a")
+                    try { Exporter.encodeM4a(wav, m4a) { progress(0.7f + it * 0.3f) } } finally { wav.delete() }
+                    m4a
+                } else wav
+                val uri = if (publish) Exporter.publish(ctx, final, format) else null
+                withContext(Dispatchers.Main) {
+                    refreshExports()
+                    message = if (uri != null) "Tersimpan: Music/TuneSinging/${final.name}" else "Tersimpan di aplikasi: ${final.name}"
+                }
+            } finally { src?.close() }
+        }
+    }
+
+    fun refreshExports() {
+        exports = exportDir.listFiles()?.filter { it.isFile && (it.name.endsWith(".wav") || it.name.endsWith(".m4a")) }
+            ?.sortedByDescending { it.lastModified() } ?: emptyList()
+    }
+
+    fun deleteExport(f: File) { f.delete(); refreshExports() }
+
+    init {
+        refreshExports()
+        restoreSession()
+    }
+
+    override fun onCleared() {
+        session?.stop()
+        player?.release()
+        focus.release()
+        super.onCleared()
+    }
+
+    companion object {
+        fun formatTime(ms: Long): String {
+            val s = (ms / 1000).coerceAtLeast(0)
+            return "%d:%02d".format(s / 60, s % 60)
+        }
+    }
+}
